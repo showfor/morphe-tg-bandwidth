@@ -1,3 +1,9 @@
+## [1.2.0](https://github.com/showfor/morphe-tg-bandwidth/compare/v1.1.0...v1.2.0) (2026-12-12)
+
+### ✨ New Features
+
+* make smart startup burst configurable (0-10s slider, default 6s) ([2198c1b](https://github.com/showfor/morphe-tg-bandwidth/commit/2198c1bb910d2ad558bd46c38358090d5d8322f2))
+
 ## [1.1.0](https://github.com/showfor/morphe-tg-bandwidth/compare/v1.0.2...v1.1.0) (2026-12-12)
 
 ### ✨ New Features
