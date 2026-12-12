@@ -52,13 +52,13 @@ public final class BandwidthUiBridge {
     private static final int DOT_MUTED = 0xFF8E95A0;
 
     private static final int[] SPEED_STEPS_KBPS = new int[] {
-            128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096
+            256, 512, 1024, 1536, 2048, 3072, 5120, 8192, 10240, 15360, 20480
     };
     private static final int[] BUFFER_STEPS_SEC = new int[] {
-            5, 8, 10, 12, 15, 20, 30, 45, 60, 0 // 0 = unlimited
+            5, 8, 10, 15, 20, 30, 45, 60, 0 // 0 = unlimited
     };
     private static final int[] BURST_STEPS_SEC = new int[] {
-            0, 3, 5, 6, 8, 10
+            0, 3, 5, 8, 10, 15
     };
 
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -587,6 +587,7 @@ public final class BandwidthUiBridge {
                                 BandwidthPrefs.isMasterEnabled(),
                                 BandwidthPrefs.isApplyToAllFiles(),
                                 BandwidthPrefs.isStopOnPause(),
+                                BandwidthPrefs.isStopOnExit(),
                                 BandwidthPrefs.getStartupBurstSec(),
                                 nextMode,
                                 BandwidthPrefs.getMaxPreloadAheadMb(),
@@ -688,7 +689,7 @@ public final class BandwidthUiBridge {
 
         // Subtle explanatory note (Notion callout style)
         TextView noteTv = new TextView(context);
-        noteTv.setText("限速数值均为总下载网速上限（非单分片大小）。省流模式下底层自动使用 64 KB 单分片与 1 路并发，暂停或划走即停止拉取。");
+        noteTv.setText("限速为总下载网速上限（非单分片）。图片与缩略图始终全速直通不受限；起播全速窗口不限 MB，时间到后才按设定限速与截断缓冲；退出视频自动彻底停止后台下载。");
         noteTv.setTextColor(pal.textSecondary);
         noteTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         noteTv.setLineSpacing(dp(context, 2), 1f);
@@ -703,8 +704,9 @@ public final class BandwidthUiBridge {
         // Section: Core toggles
         addSectionTitle(context, body, "基础行为", pal);
         final Switch swMaster = addCleanSwitch(context, body, "启用网速与预加载引擎", BandwidthPrefs.isMasterEnabled(), pal);
-        final Switch swPause = addCleanSwitch(context, body, "暂停或划走视频时立即止流", BandwidthPrefs.isStopOnPause(), pal);
-        final Switch swAllFiles = addCleanSwitch(context, body, "同时控制文件与图片下载（关 = 仅视频流）", BandwidthPrefs.isApplyToAllFiles(), pal);
+        final Switch swExit = addCleanSwitch(context, body, "退出视频时自动彻底停止后台下载", BandwidthPrefs.isStopOnExit(), pal);
+        final Switch swPause = addCleanSwitch(context, body, "暂停播放时停止预加载分片", BandwidthPrefs.isStopOnPause(), pal);
+        final Switch swAllFiles = addCleanSwitch(context, body, "同时控制大文件下载（照片与缩略图永不限速）", BandwidthPrefs.isApplyToAllFiles(), pal);
 
         final int[] burstHolder = new int[] { BandwidthPrefs.getStartupBurstSec() };
         final TextView tvBurst = addSliderHeading(context, body, pal);
@@ -733,28 +735,28 @@ public final class BandwidthUiBridge {
         LinearLayout presets = new LinearLayout(context);
         presets.setOrientation(LinearLayout.HORIZONTAL);
         presets.setPadding(0, dp(context, 10), 0, 0);
-        addMinimalPillBtn(context, presets, "极限 256K / 8s", pal, new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                cellModeHolder[0] = BandwidthPrefs.MODE_SAVER;
-                if (refreshCellSeg[0] != null) refreshCellSeg[0].run();
-                setSpeedSliderValue(sbCellSpeed, cellSpeedHolder, tvCellSpeed, "总网速上限  ", 256);
-                setBufferSliderValue(sbCellBuf, cellBufHolder, tvCellBuf, "最大预缓冲  ", 8);
-            }
-        });
-        addMinimalPillBtn(context, presets, "推荐 512K / 10s", pal, new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                cellModeHolder[0] = BandwidthPrefs.MODE_SAVER;
-                if (refreshCellSeg[0] != null) refreshCellSeg[0].run();
-                setSpeedSliderValue(sbCellSpeed, cellSpeedHolder, tvCellSpeed, "总网速上限  ", 512);
-                setBufferSliderValue(sbCellBuf, cellBufHolder, tvCellBuf, "最大预缓冲  ", 10);
-            }
-        });
-        addMinimalPillBtn(context, presets, "高清 1M / 15s", pal, new View.OnClickListener() {
+        addMinimalPillBtn(context, presets, "省流 1M / 10s", pal, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 cellModeHolder[0] = BandwidthPrefs.MODE_SAVER;
                 if (refreshCellSeg[0] != null) refreshCellSeg[0].run();
                 setSpeedSliderValue(sbCellSpeed, cellSpeedHolder, tvCellSpeed, "总网速上限  ", 1024);
+                setBufferSliderValue(sbCellBuf, cellBufHolder, tvCellBuf, "最大预缓冲  ", 10);
+            }
+        });
+        addMinimalPillBtn(context, presets, "推荐 2M / 15s", pal, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                cellModeHolder[0] = BandwidthPrefs.MODE_SAVER;
+                if (refreshCellSeg[0] != null) refreshCellSeg[0].run();
+                setSpeedSliderValue(sbCellSpeed, cellSpeedHolder, tvCellSpeed, "总网速上限  ", 2048);
                 setBufferSliderValue(sbCellBuf, cellBufHolder, tvCellBuf, "最大预缓冲  ", 15);
+            }
+        });
+        addMinimalPillBtn(context, presets, "畅享 5M / 20s", pal, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                cellModeHolder[0] = BandwidthPrefs.MODE_SAVER;
+                if (refreshCellSeg[0] != null) refreshCellSeg[0].run();
+                setSpeedSliderValue(sbCellSpeed, cellSpeedHolder, tvCellSpeed, "总网速上限  ", 5120);
+                setBufferSliderValue(sbCellBuf, cellBufHolder, tvCellBuf, "最大预缓冲  ", 20);
             }
         });
         body.addView(presets);
@@ -842,9 +844,10 @@ public final class BandwidthUiBridge {
                         swMaster.isChecked(),
                         swAllFiles.isChecked(),
                         swPause.isChecked(),
+                        swExit.isChecked(),
                         burstHolder[0],
                         hudModeHolder[0],
-                        parseIntSafe(etPreloadMb, 3),
+                        parseIntSafe(etPreloadMb, 8),
                         cellModeHolder[0],
                         cellSpeedHolder[0],
                         cellBufHolder[0],
@@ -1181,10 +1184,9 @@ public final class BandwidthUiBridge {
 
     private static String formatBurstHint(int sec) {
         if (sec <= 0) {
-            return "起播秒开加速  已关闭（从第 1 秒直接限速）";
+            return "起播全速窗口  已关闭（从第 1 秒直接限速）";
         }
-        double approxMb = (sec * 800.0) / 1024.0;
-        return String.format(Locale.US, "起播秒开加速  前 %d 秒（约 %.1f MB）全速抢播", sec, approxMb);
+        return String.format(Locale.US, "起播全速窗口  前 %d 秒完全不限速、不限 MB，之后接管省流", sec);
     }
 
     private static String formatBufferHint(int sec) {
@@ -1192,7 +1194,10 @@ public final class BandwidthUiBridge {
     }
 
     private static String formatCompactKbps(int kbps) {
-        return (kbps >= 1024 && kbps % 1024 == 0) ? ((kbps / 1024) + "M") : (kbps + "K");
+        if (kbps >= 1024) {
+            return (kbps % 1024 == 0) ? ((kbps / 1024) + "M") : String.format(Locale.US, "%.1fM", kbps / 1024.0);
+        }
+        return kbps + "K";
     }
 
     private static int nearestIndex(int[] arr, int val) {

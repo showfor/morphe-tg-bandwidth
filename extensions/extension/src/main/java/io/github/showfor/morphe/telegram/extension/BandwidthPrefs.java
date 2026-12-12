@@ -17,6 +17,7 @@ public final class BandwidthPrefs {
     private static final String KEY_MASTER_ENABLED = "master_enabled";
     private static final String KEY_APPLY_ALL_FILES = "apply_all_files";
     private static final String KEY_STOP_ON_PAUSE = "stop_on_pause";
+    private static final String KEY_STOP_ON_EXIT = "stop_on_exit";
     private static final String KEY_STARTUP_BURST_SEC = "startup_burst_sec";
     private static final String KEY_HUD_MODE = "hud_mode";
     private static final String KEY_HUD_POS_X = "hud_pos_x";
@@ -37,18 +38,19 @@ public final class BandwidthPrefs {
     private static volatile boolean masterEnabled = true;
     private static volatile boolean applyToAllFiles = false;
     private static volatile boolean stopOnPause = true;
-    private static volatile int startupBurstSec = 6; // 0 = off; default 6s (5-10s range)
+    private static volatile boolean stopOnExit = true;
+    private static volatile int startupBurstSec = 10; // Pure time-based full-speed burst (default 10s, NO MB cap)
     private static volatile int hudMode = HUD_AUTO_FADE;
     private static volatile float hudPosX = -1f; // -1 = default top-center
     private static volatile float hudPosY = -1f;
-    private static volatile int maxPreloadAheadMb = 3;
+    private static volatile int maxPreloadAheadMb = 8;
 
     private static volatile int cellMode = MODE_SAVER;
-    private static volatile int cellSpeedKbps = 512;
-    private static volatile int cellBufferSec = 10;
+    private static volatile int cellSpeedKbps = 2048; // 2 MB/s default for smooth 1080p without lag
+    private static volatile int cellBufferSec = 15;
 
     private static volatile int wifiMode = MODE_BOOST;
-    private static volatile int wifiSpeedKbps = 2048;
+    private static volatile int wifiSpeedKbps = 5120; // 5 MB/s default if Wi-Fi switches to Saver
     private static volatile int wifiBufferSec = 20;
 
     // Temporary in-memory overrides for the active video session
@@ -84,18 +86,19 @@ public final class BandwidthPrefs {
         masterEnabled = p.getBoolean(KEY_MASTER_ENABLED, true);
         applyToAllFiles = p.getBoolean(KEY_APPLY_ALL_FILES, false);
         stopOnPause = p.getBoolean(KEY_STOP_ON_PAUSE, true);
-        startupBurstSec = clamp(p.getInt(KEY_STARTUP_BURST_SEC, 6), 0, 15);
+        stopOnExit = p.getBoolean(KEY_STOP_ON_EXIT, true);
+        startupBurstSec = clamp(p.getInt(KEY_STARTUP_BURST_SEC, 10), 0, 30);
         hudMode = clamp(p.getInt(KEY_HUD_MODE, HUD_AUTO_FADE), HUD_OFF, HUD_ALWAYS_ON);
         hudPosX = p.getFloat(KEY_HUD_POS_X, -1f);
         hudPosY = p.getFloat(KEY_HUD_POS_Y, -1f);
-        maxPreloadAheadMb = clamp(p.getInt(KEY_MAX_PRELOAD_MB, 3), 1, 64);
+        maxPreloadAheadMb = clamp(p.getInt(KEY_MAX_PRELOAD_MB, 8), 1, 128);
 
         cellMode = clamp(p.getInt(KEY_CELL_MODE, MODE_SAVER), MODE_SAVER, MODE_BOOST);
-        cellSpeedKbps = clamp(p.getInt(KEY_CELL_SPEED_KBPS, 512), 64, 102400);
-        cellBufferSec = clamp(p.getInt(KEY_CELL_BUFFER_SEC, 10), 0, 120);
+        cellSpeedKbps = clamp(p.getInt(KEY_CELL_SPEED_KBPS, 2048), 128, 102400);
+        cellBufferSec = clamp(p.getInt(KEY_CELL_BUFFER_SEC, 15), 0, 120);
 
         wifiMode = clamp(p.getInt(KEY_WIFI_MODE, MODE_BOOST), MODE_SAVER, MODE_BOOST);
-        wifiSpeedKbps = clamp(p.getInt(KEY_WIFI_SPEED_KBPS, 2048), 64, 102400);
+        wifiSpeedKbps = clamp(p.getInt(KEY_WIFI_SPEED_KBPS, 5120), 128, 102400);
         wifiBufferSec = clamp(p.getInt(KEY_WIFI_BUFFER_SEC, 20), 0, 120);
     }
 
@@ -103,6 +106,7 @@ public final class BandwidthPrefs {
             boolean master,
             boolean allFiles,
             boolean pauseStop,
+            boolean exitStop,
             int startupBurstSeconds,
             int hudDisplayMode,
             int preloadMb,
@@ -116,16 +120,17 @@ public final class BandwidthPrefs {
         masterEnabled = master;
         applyToAllFiles = allFiles;
         stopOnPause = pauseStop;
-        startupBurstSec = clamp(startupBurstSeconds, 0, 15);
+        stopOnExit = exitStop;
+        startupBurstSec = clamp(startupBurstSeconds, 0, 30);
         hudMode = clamp(hudDisplayMode, HUD_OFF, HUD_ALWAYS_ON);
-        maxPreloadAheadMb = clamp(preloadMb, 1, 64);
+        maxPreloadAheadMb = clamp(preloadMb, 1, 128);
 
         cellMode = clamp(cMode, MODE_SAVER, MODE_BOOST);
-        cellSpeedKbps = clamp(cSpeedKbps, 64, 102400);
+        cellSpeedKbps = clamp(cSpeedKbps, 128, 102400);
         cellBufferSec = clamp(cBufSec, 0, 120);
 
         wifiMode = clamp(wMode, MODE_SAVER, MODE_BOOST);
-        wifiSpeedKbps = clamp(wSpeedKbps, 64, 102400);
+        wifiSpeedKbps = clamp(wSpeedKbps, 128, 102400);
         wifiBufferSec = clamp(wBufSec, 0, 120);
 
         SharedPreferences p = prefs;
@@ -134,6 +139,7 @@ public final class BandwidthPrefs {
                     .putBoolean(KEY_MASTER_ENABLED, masterEnabled)
                     .putBoolean(KEY_APPLY_ALL_FILES, applyToAllFiles)
                     .putBoolean(KEY_STOP_ON_PAUSE, stopOnPause)
+                    .putBoolean(KEY_STOP_ON_EXIT, stopOnExit)
                     .putInt(KEY_STARTUP_BURST_SEC, startupBurstSec)
                     .putInt(KEY_HUD_MODE, hudMode)
                     .putInt(KEY_MAX_PRELOAD_MB, maxPreloadAheadMb)
@@ -163,6 +169,7 @@ public final class BandwidthPrefs {
     public static boolean isMasterEnabled() { return masterEnabled; }
     public static boolean isApplyToAllFiles() { return applyToAllFiles; }
     public static boolean isStopOnPause() { return stopOnPause; }
+    public static boolean isStopOnExit() { return stopOnExit; }
     public static int getStartupBurstSec() { return startupBurstSec; }
     public static boolean isStartupBurstEnabled() { return startupBurstSec > 0; }
     public static int getHudMode() { return hudMode; }
@@ -201,19 +208,25 @@ public final class BandwidthPrefs {
     public static String speedHint(int kbps) {
         double mbps = (kbps * 8.0) / 1024.0;
         String quality;
-        if (kbps <= 256) {
+        if (kbps <= 384) {
             quality = "480p 极限省流";
-        } else if (kbps <= 600) {
+        } else if (kbps <= 768) {
             quality = "720p 流畅";
-        } else if (kbps <= 1200) {
+        } else if (kbps <= 1536) {
             quality = "1080p 流畅";
-        } else if (kbps <= 2500) {
-            quality = "高码率 1080p";
+        } else if (kbps <= 3072) {
+            quality = "高码率 1080p 丝滑";
+        } else if (kbps <= 8192) {
+            quality = "超清 / 4K 秒开";
         } else {
-            quality = "超清 / 4K";
+            quality = "极速宽带";
         }
-        if (kbps >= 1024 && kbps % 1024 == 0) {
-            return String.format(java.util.Locale.US, "%d MB/s（≈ %.1f Mbps · %s）", kbps / 1024, mbps, quality);
+        if (kbps >= 1024) {
+            double mbs = kbps / 1024.0;
+            String speedStr = (kbps % 1024 == 0)
+                    ? String.format(java.util.Locale.US, "%d MB/s", kbps / 1024)
+                    : String.format(java.util.Locale.US, "%.1f MB/s", mbs);
+            return String.format(java.util.Locale.US, "%s（≈ %.0f Mbps · %s）", speedStr, mbps, quality);
         }
         return String.format(java.util.Locale.US, "%d KB/s（≈ %.1f Mbps · %s）", kbps, mbps, quality);
     }

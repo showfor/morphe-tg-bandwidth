@@ -13,10 +13,8 @@ import java.util.WeakHashMap;
 
 public final class BandwidthController {
     public static final String TAG = "MorpheTG-BW";
+    private static final int FILE_TYPE_PHOTO = 16777216; // ConnectionsManager.FileTypePhoto (ALWAYS exempt!)
     private static final int FILE_TYPE_VIDEO = 33554432; // ConnectionsManager.FileTypeVideo
-
-    // Smart Startup Burst scales proportionally with user-selected burst seconds (default 6s, 5-10s range)
-    private static final long BYTES_PER_BURST_SEC = 800L * 1024L;
 
     private static volatile boolean initialized = false;
     private static volatile boolean playbackPlaying = true;
@@ -34,6 +32,10 @@ public final class BandwidthController {
 
     private static final Map<Object, PendingRetry> pendingRetries =
             Collections.synchronizedMap(new WeakHashMap<Object, PendingRetry>());
+
+    // Tracks video operations whose viewer was closed so Telegram stops background-downloading them!
+    private static final Map<Object, Boolean> exitedVideoOps =
+            Collections.synchronizedMap(new WeakHashMap<Object, Boolean>());
 
     private static final class StreamState {
         volatile long totalSize;
@@ -91,14 +93,16 @@ public final class BandwidthController {
 
     public static boolean isOperationControlled(Object op, int currentType, boolean hasStream) {
         if (!BandwidthPrefs.isMasterEnabled()) return false;
+        // Always exempt photos, avatars, thumbnails, stickers so images auto-load at full speed!
+        if (!hasStream && currentType == FILE_TYPE_PHOTO) return false;
         if (BandwidthPrefs.isApplyToAllFiles()) return true;
         if (hasStream || currentType == FILE_TYPE_VIDEO) return true;
         return op != null && streamStates.containsKey(op);
     }
 
     /**
-     * Returns true while a freshly opened video is inside the Smart Startup Burst window
-     * so the initial 5-10s (configurable, default 6s) buffers smoothly before Saver throttling engages.
+     * Pure time-based full-speed startup window (NO MB cap!).
+     * For the first N seconds (default 10s, user-configurable), video loads at unrestricted full speed.
      */
     public static boolean isInStartupBurst(Object op) {
         int burstSec = BandwidthPrefs.getStartupBurstSec();
@@ -107,16 +111,8 @@ public final class BandwidthController {
         if (getEffectiveMode() != BandwidthPrefs.MODE_SAVER) return false;
         StreamState st = op != null ? streamStates.get(op) : null;
         if (st == null || !st.isVideo) return false;
-        long maxMs = burstSec * 1000L;
-        long maxBytes = burstSec * BYTES_PER_BURST_SEC;
-        int maxBufSec = getActiveMaxBufferSec();
-        long targetBufUs = (maxBufSec > 0 ? Math.min(burstSec, maxBufSec) : burstSec) * 1_000_000L;
-
         long elapsed = SystemClock.elapsedRealtime() - st.openTimeMs;
-        if (elapsed > maxMs) return false;
-        if (st.downloadedSinceOpen >= maxBytes) return false;
-        if (TrafficMeter.getBufferedDurationUs() >= targetBufUs) return false;
-        return true;
+        return elapsed < (burstSec * 1000L);
     }
 
     public static boolean isAnyVideoInStartupBurst() {
@@ -124,22 +120,19 @@ public final class BandwidthController {
         if (burstSec <= 0 || getEffectiveMode() != BandwidthPrefs.MODE_SAVER) {
             return false;
         }
-        long maxMs = burstSec * 1000L;
-        long maxBytes = burstSec * BYTES_PER_BURST_SEC;
-        int maxBufSec = getActiveMaxBufferSec();
-        long targetBufUs = (maxBufSec > 0 ? Math.min(burstSec, maxBufSec) : burstSec) * 1_000_000L;
         long age = TrafficMeter.getActiveVideoAgeMs();
-        return age > 0L && age < maxMs
-                && TrafficMeter.getActiveVideoBytes() < maxBytes
-                && TrafficMeter.getBufferedDurationUs() < targetBufUs
-                && playbackPlaying;
+        return age > 0L && age < (burstSec * 1000L) && playbackPlaying && !BandwidthPrefs.isPreloadFrozen();
     }
 
     public static int adjustChunkSize(Object op, int originalChunkSize, int currentType, boolean hasStream) {
         if (!isOperationControlled(op, currentType, hasStream)) return originalChunkSize;
         int mode = getEffectiveMode();
         if (mode == BandwidthPrefs.MODE_SAVER) {
-            return 65536; // 64 KB chunks for tight pacing & minimal wasted bytes on pause
+            if (isInStartupBurst(op)) return 524288; // 512 KB full speed during startup burst
+            int limitKbps = getActiveSpeedLimitKbps();
+            if (limitKbps <= 512) return 65536;       // 64 KB for tight low-speed pacing
+            if (limitKbps <= 2048) return 131072;     // 128 KB for smooth 1-2 MB/s over proxy RTT
+            return 262144;                            // 256 KB for 3-20 MB/s high caps
         } else if (mode == BandwidthPrefs.MODE_BOOST) {
             return 524288; // 512 KB chunks for high throughput
         }
@@ -155,8 +148,11 @@ public final class BandwidthController {
         if (!isOperationControlled(op, currentType, hasStream)) return originalMax;
         int mode = getEffectiveMode();
         if (mode == BandwidthPrefs.MODE_SAVER) {
-            // Allow 3 concurrent 64KB chunks only during the <2s startup burst for fast first frame, then 1!
-            return isInStartupBurst(op) ? 3 : 1;
+            if (isInStartupBurst(op)) return 6; // Full-speed multi-chunk startup burst
+            int limitKbps = getActiveSpeedLimitKbps();
+            if (limitKbps <= 512) return 1;
+            if (limitKbps <= 2048) return 2;
+            return 4;
         } else if (mode == BandwidthPrefs.MODE_BOOST) {
             return 8; // Safe concurrency boost ceiling
         }
@@ -165,6 +161,8 @@ public final class BandwidthController {
 
     public static void onStreamOpen(Object fileLoadOp, long docSize, String mimeType, long startOffset) {
         if (fileLoadOp == null) return;
+        // Re-opening the same video clears any previous exit-stop mark
+        exitedVideoOps.remove(fileLoadOp);
         boolean isVideo = mimeType == null || mimeType.startsWith("video");
         StreamState st = new StreamState();
         st.totalSize = docSize;
@@ -182,7 +180,7 @@ public final class BandwidthController {
             Log.i(TAG, "Stream open: size=" + TrafficMeter.formatBytes(docSize)
                     + " mode=" + BandwidthPrefs.modeLabel(getEffectiveMode())
                     + " limit=" + getActiveSpeedLimitKbps() + "KB/s buf=" + getActiveMaxBufferSec() + "s"
-                    + " burst=" + BandwidthPrefs.isStartupBurstEnabled());
+                    + " burst=" + BandwidthPrefs.getStartupBurstSec() + "s(no-MB-cap)");
         }
     }
 
@@ -199,11 +197,16 @@ public final class BandwidthController {
         if (fileLoadOp == null) return;
         streamStates.remove(fileLoadOp);
         cancelPendingRetry(fileLoadOp);
+        if (BandwidthPrefs.isMasterEnabled() && BandwidthPrefs.isStopOnExit()) {
+            // Hard-stop any background download chunks for this exited video!
+            exitedVideoOps.put(fileLoadOp, Boolean.TRUE);
+        }
         BandwidthPrefs.clearSessionOverrides();
         TrafficMeter.clearBufferOnly();
         currentlyDeferring = false;
         lastDeferReason = null;
-        Log.i(TAG, "Stream close: activeVideoDownloaded=" + TrafficMeter.formatBytes(TrafficMeter.getActiveVideoBytes()));
+        Log.i(TAG, "Stream close (stopOnExit=" + BandwidthPrefs.isStopOnExit()
+                + "): activeVideoDownloaded=" + TrafficMeter.formatBytes(TrafficMeter.getActiveVideoBytes()));
     }
 
     public static void setPlaybackPlaying(boolean playing) {
@@ -266,6 +269,13 @@ public final class BandwidthController {
             long totalBytes
     ) {
         if (fileLoadOp == null) return false;
+        // Hard-stop exited video background download immediately (no retry scheduled!)
+        if (!hasStream && BandwidthPrefs.isMasterEnabled() && BandwidthPrefs.isStopOnExit()
+                && Boolean.TRUE.equals(exitedVideoOps.get(fileLoadOp))) {
+            cancelPendingRetry(fileLoadOp);
+            maybeLogDefer("video_exited_hard_stop", 0L);
+            return true;
+        }
         if (!isOperationControlled(fileLoadOp, currentType, hasStream)) return false;
 
         StreamState st = streamStates.get(fileLoadOp);
@@ -328,6 +338,10 @@ public final class BandwidthController {
         if (BandwidthPrefs.isPreloadFrozen()) return false;
         if (BandwidthPrefs.isStopOnPause() && !playbackPlaying && bufferedDurationUs >= 1_500_000L) {
             return false;
+        }
+        // During the pure time-based startup burst window (default 10s), do not restrict ExoPlayer buffering!
+        if (isAnyVideoInStartupBurst()) {
+            return true;
         }
         int mode = getEffectiveMode();
         if (mode == BandwidthPrefs.MODE_SAVER) {
