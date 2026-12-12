@@ -1,3 +1,9 @@
+## [1.5.0](https://github.com/showfor/morphe-tg-bandwidth/compare/v1.4.0...v1.5.0) (2026-12-12)
+
+### ✨ New Features
+
+* switch to 1MB x 12 full-speed burst with precision hysteresis buffer gate, concurrency taper, photo exemption, and hard stop on exit ([92129d0](https://github.com/showfor/morphe-tg-bandwidth/commit/92129d0041fdc4a273c3f988e0ddaa54bf600f6a))
+
 ## [1.4.0](https://github.com/showfor/morphe-tg-bandwidth/compare/v1.3.0...v1.4.0) (2026-12-12)
 
 ### ✨ New Features
