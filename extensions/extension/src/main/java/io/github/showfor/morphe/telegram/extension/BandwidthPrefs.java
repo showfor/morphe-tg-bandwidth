@@ -17,7 +17,7 @@ public final class BandwidthPrefs {
     private static final String KEY_MASTER_ENABLED = "master_enabled";
     private static final String KEY_APPLY_ALL_FILES = "apply_all_files";
     private static final String KEY_STOP_ON_PAUSE = "stop_on_pause";
-    private static final String KEY_STARTUP_BURST = "startup_burst";
+    private static final String KEY_STARTUP_BURST_SEC = "startup_burst_sec";
     private static final String KEY_HUD_MODE = "hud_mode";
     private static final String KEY_HUD_POS_X = "hud_pos_x";
     private static final String KEY_HUD_POS_Y = "hud_pos_y";
@@ -37,7 +37,7 @@ public final class BandwidthPrefs {
     private static volatile boolean masterEnabled = true;
     private static volatile boolean applyToAllFiles = false;
     private static volatile boolean stopOnPause = true;
-    private static volatile boolean startupBurstEnabled = true;
+    private static volatile int startupBurstSec = 6; // 0 = off; default 6s (5-10s range)
     private static volatile int hudMode = HUD_AUTO_FADE;
     private static volatile float hudPosX = -1f; // -1 = default top-center
     private static volatile float hudPosY = -1f;
@@ -84,7 +84,7 @@ public final class BandwidthPrefs {
         masterEnabled = p.getBoolean(KEY_MASTER_ENABLED, true);
         applyToAllFiles = p.getBoolean(KEY_APPLY_ALL_FILES, false);
         stopOnPause = p.getBoolean(KEY_STOP_ON_PAUSE, true);
-        startupBurstEnabled = p.getBoolean(KEY_STARTUP_BURST, true);
+        startupBurstSec = clamp(p.getInt(KEY_STARTUP_BURST_SEC, 6), 0, 15);
         hudMode = clamp(p.getInt(KEY_HUD_MODE, HUD_AUTO_FADE), HUD_OFF, HUD_ALWAYS_ON);
         hudPosX = p.getFloat(KEY_HUD_POS_X, -1f);
         hudPosY = p.getFloat(KEY_HUD_POS_Y, -1f);
@@ -103,7 +103,7 @@ public final class BandwidthPrefs {
             boolean master,
             boolean allFiles,
             boolean pauseStop,
-            boolean startupBurst,
+            int startupBurstSeconds,
             int hudDisplayMode,
             int preloadMb,
             int cMode,
@@ -116,7 +116,7 @@ public final class BandwidthPrefs {
         masterEnabled = master;
         applyToAllFiles = allFiles;
         stopOnPause = pauseStop;
-        startupBurstEnabled = startupBurst;
+        startupBurstSec = clamp(startupBurstSeconds, 0, 15);
         hudMode = clamp(hudDisplayMode, HUD_OFF, HUD_ALWAYS_ON);
         maxPreloadAheadMb = clamp(preloadMb, 1, 64);
 
@@ -134,7 +134,7 @@ public final class BandwidthPrefs {
                     .putBoolean(KEY_MASTER_ENABLED, masterEnabled)
                     .putBoolean(KEY_APPLY_ALL_FILES, applyToAllFiles)
                     .putBoolean(KEY_STOP_ON_PAUSE, stopOnPause)
-                    .putBoolean(KEY_STARTUP_BURST, startupBurstEnabled)
+                    .putInt(KEY_STARTUP_BURST_SEC, startupBurstSec)
                     .putInt(KEY_HUD_MODE, hudMode)
                     .putInt(KEY_MAX_PRELOAD_MB, maxPreloadAheadMb)
                     .putInt(KEY_CELL_MODE, cellMode)
@@ -163,7 +163,8 @@ public final class BandwidthPrefs {
     public static boolean isMasterEnabled() { return masterEnabled; }
     public static boolean isApplyToAllFiles() { return applyToAllFiles; }
     public static boolean isStopOnPause() { return stopOnPause; }
-    public static boolean isStartupBurstEnabled() { return startupBurstEnabled; }
+    public static int getStartupBurstSec() { return startupBurstSec; }
+    public static boolean isStartupBurstEnabled() { return startupBurstSec > 0; }
     public static int getHudMode() { return hudMode; }
     public static boolean isShowHud() { return hudMode != HUD_OFF; }
     public static float getHudPosX() { return hudPosX; }

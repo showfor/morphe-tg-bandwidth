@@ -15,10 +15,8 @@ public final class BandwidthController {
     public static final String TAG = "MorpheTG-BW";
     private static final int FILE_TYPE_VIDEO = 33554432; // ConnectionsManager.FileTypeVideo
 
-    // Smart Startup Burst thresholds: first 1.5 MB OR first 2.0s OR 2.5s buffered -> instant first frame!
-    private static final long STARTUP_BURST_MAX_BYTES = 1536L * 1024L;
-    private static final long STARTUP_BURST_MAX_MS = 2000L;
-    private static final long STARTUP_BURST_BUFFER_US = 2_500_000L;
+    // Smart Startup Burst scales proportionally with user-selected burst seconds (default 6s, 5-10s range)
+    private static final long BYTES_PER_BURST_SEC = 800L * 1024L;
 
     private static volatile boolean initialized = false;
     private static volatile boolean playbackPlaying = true;
@@ -100,29 +98,40 @@ public final class BandwidthController {
 
     /**
      * Returns true while a freshly opened video is inside the Smart Startup Burst window
-     * so the first frame opens instantly before Saver throttling engages.
+     * so the initial 5-10s (configurable, default 6s) buffers smoothly before Saver throttling engages.
      */
     public static boolean isInStartupBurst(Object op) {
-        if (!BandwidthPrefs.isStartupBurstEnabled()) return false;
+        int burstSec = BandwidthPrefs.getStartupBurstSec();
+        if (burstSec <= 0) return false;
         if (BandwidthPrefs.isPreloadFrozen()) return false;
         if (getEffectiveMode() != BandwidthPrefs.MODE_SAVER) return false;
         StreamState st = op != null ? streamStates.get(op) : null;
         if (st == null || !st.isVideo) return false;
+        long maxMs = burstSec * 1000L;
+        long maxBytes = burstSec * BYTES_PER_BURST_SEC;
+        int maxBufSec = getActiveMaxBufferSec();
+        long targetBufUs = (maxBufSec > 0 ? Math.min(burstSec, maxBufSec) : burstSec) * 1_000_000L;
+
         long elapsed = SystemClock.elapsedRealtime() - st.openTimeMs;
-        if (elapsed > STARTUP_BURST_MAX_MS) return false;
-        if (st.downloadedSinceOpen >= STARTUP_BURST_MAX_BYTES) return false;
-        if (TrafficMeter.getBufferedDurationUs() >= STARTUP_BURST_BUFFER_US) return false;
+        if (elapsed > maxMs) return false;
+        if (st.downloadedSinceOpen >= maxBytes) return false;
+        if (TrafficMeter.getBufferedDurationUs() >= targetBufUs) return false;
         return true;
     }
 
     public static boolean isAnyVideoInStartupBurst() {
-        if (!BandwidthPrefs.isStartupBurstEnabled() || getEffectiveMode() != BandwidthPrefs.MODE_SAVER) {
+        int burstSec = BandwidthPrefs.getStartupBurstSec();
+        if (burstSec <= 0 || getEffectiveMode() != BandwidthPrefs.MODE_SAVER) {
             return false;
         }
+        long maxMs = burstSec * 1000L;
+        long maxBytes = burstSec * BYTES_PER_BURST_SEC;
+        int maxBufSec = getActiveMaxBufferSec();
+        long targetBufUs = (maxBufSec > 0 ? Math.min(burstSec, maxBufSec) : burstSec) * 1_000_000L;
         long age = TrafficMeter.getActiveVideoAgeMs();
-        return age > 0L && age < STARTUP_BURST_MAX_MS
-                && TrafficMeter.getActiveVideoBytes() < STARTUP_BURST_MAX_BYTES
-                && TrafficMeter.getBufferedDurationUs() < STARTUP_BURST_BUFFER_US
+        return age > 0L && age < maxMs
+                && TrafficMeter.getActiveVideoBytes() < maxBytes
+                && TrafficMeter.getBufferedDurationUs() < targetBufUs
                 && playbackPlaying;
     }
 

@@ -42,6 +42,9 @@ public final class BandwidthUiBridge {
     private static final int[] BUFFER_STEPS_SEC = new int[] {
             5, 8, 10, 12, 15, 20, 30, 45, 60, 0 // 0 = unlimited
     };
+    private static final int[] BURST_STEPS_SEC = new int[] {
+            0, 3, 5, 6, 8, 10
+    };
 
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
     private static volatile long lastHudRevealMs = 0L;
@@ -424,7 +427,7 @@ public final class BandwidthUiBridge {
                                         BandwidthPrefs.isMasterEnabled(),
                                         BandwidthPrefs.isApplyToAllFiles(),
                                         BandwidthPrefs.isStopOnPause(),
-                                        BandwidthPrefs.isStartupBurstEnabled(),
+                                        BandwidthPrefs.getStartupBurstSec(),
                                         newHudMode,
                                         BandwidthPrefs.getMaxPreloadAheadMb(),
                                         BandwidthPrefs.getCellMode(),
@@ -500,9 +503,12 @@ public final class BandwidthUiBridge {
         // Core toggles card
         LinearLayout coreCard = makeCard(context, cardColor);
         final Switch swMaster = addSwitch(context, coreCard, "启用双控网速与省流引擎", BandwidthPrefs.isMasterEnabled(), textPrimary);
-        final Switch swBurst = addSwitch(context, coreCard, "智能首帧秒开（新视频前 1.5MB / 2秒全速抢首帧）", BandwidthPrefs.isStartupBurstEnabled(), textPrimary);
         final Switch swPause = addSwitch(context, coreCard, "暂停或划走视频时立即停止后台拉片", BandwidthPrefs.isStopOnPause(), textPrimary);
         final Switch swAllFiles = addSwitch(context, coreCard, "同时限制普通文件/图片下载（关 = 仅视频流）", BandwidthPrefs.isApplyToAllFiles(), textPrimary);
+
+        final int[] burstHolder = new int[] { BandwidthPrefs.getStartupBurstSec() };
+        final TextView tvBurst = addSliderLabel(context, coreCard, textPrimary);
+        addBurstSlider(context, coreCard, burstHolder, tvBurst);
 
         addSubLabel(context, coreCard, "视频播放器 HUD 胶囊显示方式（长按胶囊可拖动位置）", textSecondary);
         final RadioGroup rgHud = addThreeOptionRadio(context, coreCard,
@@ -579,7 +585,7 @@ public final class BandwidthUiBridge {
 
         int themeRes = dark ? android.R.style.Theme_DeviceDefault_Dialog_Alert : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
         new AlertDialog.Builder(context, themeRes)
-                .setTitle("⚡ 网速与省流控制中心 v1.1")
+                .setTitle("⚡ 网速与省流控制中心 v1.2")
                 .setView(scroll)
                 .setPositiveButton("保存并立即生效", new DialogInterface.OnClickListener() {
                     @Override
@@ -591,7 +597,7 @@ public final class BandwidthUiBridge {
                                 swMaster.isChecked(),
                                 swAllFiles.isChecked(),
                                 swPause.isChecked(),
-                                swBurst.isChecked(),
+                                burstHolder[0],
                                 hMode,
                                 parseIntSafe(etPreloadMb, 3),
                                 cMode,
@@ -742,6 +748,31 @@ public final class BandwidthUiBridge {
         holder[0] = sec;
         sb.setProgress(nearestBufferIndex(sec));
         labelTv.setText(prefix + formatBufferHint(sec));
+    }
+
+    private static void addBurstSlider(
+            Context ctx, LinearLayout parent, final int[] holder, final TextView labelTv) {
+        SeekBar sb = new SeekBar(ctx);
+        sb.setMax(BURST_STEPS_SEC.length - 1);
+        sb.setProgress(nearestIndex(BURST_STEPS_SEC, holder[0]));
+        labelTv.setText(formatBurstHint(holder[0]));
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                holder[0] = BURST_STEPS_SEC[progress];
+                labelTv.setText(formatBurstHint(holder[0]));
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        parent.addView(sb);
+    }
+
+    private static String formatBurstHint(int sec) {
+        if (sec <= 0) {
+            return "起播秒开加速：已关闭（从第 1 秒起直接限速）";
+        }
+        double approxMb = (sec * 800.0) / 1024.0;
+        return String.format(Locale.US, "起播秒开加速：前 %d 秒（约 %.1f MB）全速抢播，随后立刻限速", sec, approxMb);
     }
 
     private static String formatBufferHint(int sec) {
