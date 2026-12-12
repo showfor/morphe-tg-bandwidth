@@ -1,3 +1,9 @@
+## [1.4.0](https://github.com/showfor/morphe-tg-bandwidth/compare/v1.3.0...v1.4.0) (2026-12-12)
+
+### ✨ New Features
+
+* widen speed caps to 20MB/s with adaptive chunks, remove MB cap on 10s startup burst, exempt photos, and hard-stop exited video downloads ([df125b1](https://github.com/showfor/morphe-tg-bandwidth/commit/df125b13eb3d32b9e70970547c561533a5e75da5))
+
 ## [1.3.0](https://github.com/showfor/morphe-tg-bandwidth/compare/v1.2.0...v1.3.0) (2026-12-12)
 
 ### ✨ New Features
