@@ -1,3 +1,9 @@
+## [1.0.2](https://github.com/showfor/morphe-tg-bandwidth/compare/v1.0.1...v1.0.2) (2026-12-12)
+
+### 🐛 Bug Fixes
+
+* resolve ART VerifyError register clobbering in updateParams, startDownloadRequest, and DataSettingsActivity ([34cefc7](https://github.com/showfor/morphe-tg-bandwidth/commit/34cefc7bcc5702c703f54e84b03f880859b91c23))
+
 ## [1.0.1](https://github.com/showfor/morphe-tg-bandwidth/compare/v1.0.0...v1.0.1) (2026-12-12)
 
 ### 🐛 Bug Fixes
