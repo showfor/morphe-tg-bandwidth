@@ -1,3 +1,9 @@
+## [1.1.0](https://github.com/showfor/morphe-tg-bandwidth/compare/v1.0.2...v1.1.0) (2026-12-12)
+
+### ✨ New Features
+
+* fix live speed hook, add TrafficStats dual-source metering, smart startup burst, slider settings UI, and draggable auto-fade HUD ([c0be3ed](https://github.com/showfor/morphe-tg-bandwidth/commit/c0be3ed49b9fa6239e9d18a9ca9c4c4fbab2d586))
+
 ## [1.0.2](https://github.com/showfor/morphe-tg-bandwidth/compare/v1.0.1...v1.0.2) (2026-12-12)
 
 ### 🐛 Bug Fixes
