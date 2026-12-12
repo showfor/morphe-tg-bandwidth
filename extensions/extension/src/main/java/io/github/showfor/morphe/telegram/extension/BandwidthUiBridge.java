@@ -6,12 +6,10 @@ import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.text.InputType;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -20,7 +18,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.Window;
-import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -51,8 +48,9 @@ public final class BandwidthUiBridge {
     private static final int DOT_AMBER_DARK = 0xFFFBBF24;
     private static final int DOT_MUTED = 0xFF8E95A0;
 
+    // 0 at right end = unlimited full-speed (1MB x 12) governed purely by precision buffer gate!
     private static final int[] SPEED_STEPS_KBPS = new int[] {
-            256, 512, 1024, 1536, 2048, 3072, 5120, 8192, 10240, 15360, 20480
+            512, 1024, 1536, 2048, 3072, 5120, 8192, 10240, 15360, 20480, 0
     };
     private static final int[] BUFFER_STEPS_SEC = new int[] {
             5, 8, 10, 15, 20, 30, 45, 60, 0 // 0 = unlimited
@@ -192,7 +190,7 @@ public final class BandwidthUiBridge {
                 ? (formatCompactKbps(BandwidthPrefs.getCellSpeedKbps()) + " / " + BandwidthPrefs.getCellBufferSec() + "s")
                 : BandwidthPrefs.modeLabel(BandwidthPrefs.getCellMode());
         String wifiStr = BandwidthPrefs.getWifiMode() == BandwidthPrefs.MODE_SAVER
-                ? formatCompactKbps(BandwidthPrefs.getWifiSpeedKbps())
+                ? (formatCompactKbps(BandwidthPrefs.getWifiSpeedKbps()) + " / " + BandwidthPrefs.getWifiBufferSec() + "s")
                 : BandwidthPrefs.modeLabel(BandwidthPrefs.getWifiMode());
         descTv.setText("蜂窝 " + cellStr + "  |  Wi-Fi " + wifiStr);
     }
@@ -458,20 +456,27 @@ public final class BandwidthUiBridge {
             return;
         }
 
-        if (BandwidthController.isAnyVideoInStartupBurst()) {
-            setDotColor(dot, DOT_AMBER_DARK);
-            tv.setText("起播 " + speed + "  ·  缓冲 " + bufStr);
-            return;
-        }
-
         int mode = BandwidthController.getEffectiveMode();
         if (mode == BandwidthPrefs.MODE_SAVER) {
-            setDotColor(dot, DOT_OK_DARK);
-            String cap = formatCompactKbps(BandwidthController.getActiveSpeedLimitKbps());
-            tv.setText(speed + " / " + cap + "  ·  缓冲 " + bufStr + "  ·  " + vol);
+            int maxSec = BandwidthController.getActiveMaxBufferSec();
+            int capKbps = BandwidthController.getActiveSpeedLimitKbps();
+            String bufCap = maxSec > 0 ? (bufStr + "/" + maxSec + "s") : bufStr;
+            if (BandwidthController.isBufferGateClosed() && speedBps < 16384L) {
+                setDotColor(dot, DOT_AMBER_DARK);
+                tv.setText("缓满止流  ·  缓冲 " + bufCap + "  ·  " + vol);
+            } else if (BandwidthController.isAnyVideoInStartupBurst() && capKbps > 0) {
+                setDotColor(dot, DOT_AMBER_DARK);
+                tv.setText("起播极速 " + speed + "  ·  缓冲 " + bufCap);
+            } else if (capKbps <= 0) {
+                setDotColor(dot, DOT_OK_DARK);
+                tv.setText("极速 " + speed + "  ·  缓冲 " + bufCap + "  ·  " + vol);
+            } else {
+                setDotColor(dot, DOT_OK_DARK);
+                tv.setText(speed + " / " + formatCompactKbps(capKbps) + "  ·  缓冲 " + bufCap + "  ·  " + vol);
+            }
         } else if (mode == BandwidthPrefs.MODE_BOOST) {
             setDotColor(dot, DOT_BLUE);
-            tv.setText("满速 " + speed + "  ·  缓冲 " + bufStr + "  ·  " + vol);
+            tv.setText("全速 " + speed + "  ·  缓冲 " + bufStr + "  ·  " + vol);
         } else {
             setDotColor(dot, 0xCCFFFFFF);
             tv.setText("原速 " + speed + "  ·  缓冲 " + bufStr + "  ·  " + vol);
@@ -512,7 +517,7 @@ public final class BandwidthUiBridge {
         int effMode = BandwidthController.getEffectiveMode();
 
         addMenuActionRow(context, root, pal,
-                "本片省流限速",
+                "本片精准控缓",
                 formatCompactKbps(BandwidthController.getActiveSpeedLimitKbps()) + " · " + BandwidthController.getActiveMaxBufferSec() + "s",
                 !frozen && effMode == BandwidthPrefs.MODE_SAVER ? pal.dotOk : 0,
                 new View.OnClickListener() {
@@ -689,7 +694,7 @@ public final class BandwidthUiBridge {
 
         // Subtle explanatory note (Notion callout style)
         TextView noteTv = new TextView(context);
-        noteTv.setText("限速为总下载网速上限（非单分片）。图片与缩略图始终全速直通不受限；起播全速窗口不限 MB，时间到后才按设定限速与截断缓冲；退出视频自动彻底停止后台下载。");
+        noteTv.setText("推荐「精准控缓 + 不限速」：起播与补缓时以 1 MB × 12 并发满血拉流（秒开不卡），达到设定缓冲秒数立刻刹停，退出视频自动彻底止流；照片与缩略图永不限速。");
         noteTv.setTextColor(pal.textSecondary);
         noteTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         noteTv.setLineSpacing(dp(context, 2), 1f);
@@ -722,41 +727,41 @@ public final class BandwidthUiBridge {
         addSectionTitle(context, body, "蜂窝网络（4G / 5G）", pal);
         final int[] cellModeHolder = new int[] { BandwidthPrefs.getCellMode() };
         final Runnable[] refreshCellSeg = new Runnable[1];
-        refreshCellSeg[0] = addSegmentedControl(context, body, new String[] {"省流限速", "官方默认", "高速并发"}, cellModeHolder, pal);
+        refreshCellSeg[0] = addSegmentedControl(context, body, new String[] {"精准控缓", "官方默认", "全速不限"}, cellModeHolder, pal);
 
         final int[] cellSpeedHolder = new int[] { BandwidthPrefs.getCellSpeedKbps() };
         final int[] cellBufHolder = new int[] { BandwidthPrefs.getCellBufferSec() };
-        final TextView tvCellSpeed = addSliderHeading(context, body, pal);
-        final SeekBar sbCellSpeed = addSpeedSlider(context, body, cellSpeedHolder, tvCellSpeed, "总网速上限  ", pal);
         final TextView tvCellBuf = addSliderHeading(context, body, pal);
-        final SeekBar sbCellBuf = addBufferSlider(context, body, cellBufHolder, tvCellBuf, "最大预缓冲  ", pal);
+        final SeekBar sbCellBuf = addBufferSlider(context, body, cellBufHolder, tvCellBuf, "精准缓冲闸门  ", pal);
+        final TextView tvCellSpeed = addSliderHeading(context, body, pal);
+        final SeekBar sbCellSpeed = addSpeedSlider(context, body, cellSpeedHolder, tvCellSpeed, "可选网速封顶  ", pal);
 
         // Minimalist preset pills
         LinearLayout presets = new LinearLayout(context);
         presets.setOrientation(LinearLayout.HORIZONTAL);
         presets.setPadding(0, dp(context, 10), 0, 0);
-        addMinimalPillBtn(context, presets, "省流 1M / 10s", pal, new View.OnClickListener() {
+        addMinimalPillBtn(context, presets, "极速控缓 10s", pal, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 cellModeHolder[0] = BandwidthPrefs.MODE_SAVER;
                 if (refreshCellSeg[0] != null) refreshCellSeg[0].run();
-                setSpeedSliderValue(sbCellSpeed, cellSpeedHolder, tvCellSpeed, "总网速上限  ", 1024);
-                setBufferSliderValue(sbCellBuf, cellBufHolder, tvCellBuf, "最大预缓冲  ", 10);
+                setSpeedSliderValue(sbCellSpeed, cellSpeedHolder, tvCellSpeed, "可选网速封顶  ", 0);
+                setBufferSliderValue(sbCellBuf, cellBufHolder, tvCellBuf, "精准缓冲闸门  ", 10);
             }
         });
-        addMinimalPillBtn(context, presets, "推荐 2M / 15s", pal, new View.OnClickListener() {
+        addMinimalPillBtn(context, presets, "推荐 极速/15s", pal, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 cellModeHolder[0] = BandwidthPrefs.MODE_SAVER;
                 if (refreshCellSeg[0] != null) refreshCellSeg[0].run();
-                setSpeedSliderValue(sbCellSpeed, cellSpeedHolder, tvCellSpeed, "总网速上限  ", 2048);
-                setBufferSliderValue(sbCellBuf, cellBufHolder, tvCellBuf, "最大预缓冲  ", 15);
+                setSpeedSliderValue(sbCellSpeed, cellSpeedHolder, tvCellSpeed, "可选网速封顶  ", 0);
+                setBufferSliderValue(sbCellBuf, cellBufHolder, tvCellBuf, "精准缓冲闸门  ", 15);
             }
         });
-        addMinimalPillBtn(context, presets, "畅享 5M / 20s", pal, new View.OnClickListener() {
+        addMinimalPillBtn(context, presets, "宽裕 极速/20s", pal, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 cellModeHolder[0] = BandwidthPrefs.MODE_SAVER;
                 if (refreshCellSeg[0] != null) refreshCellSeg[0].run();
-                setSpeedSliderValue(sbCellSpeed, cellSpeedHolder, tvCellSpeed, "总网速上限  ", 5120);
-                setBufferSliderValue(sbCellBuf, cellBufHolder, tvCellBuf, "最大预缓冲  ", 20);
+                setSpeedSliderValue(sbCellSpeed, cellSpeedHolder, tvCellSpeed, "可选网速封顶  ", 0);
+                setBufferSliderValue(sbCellBuf, cellBufHolder, tvCellBuf, "精准缓冲闸门  ", 20);
             }
         });
         body.addView(presets);
@@ -766,35 +771,14 @@ public final class BandwidthUiBridge {
         // Section: Wi-Fi
         addSectionTitle(context, body, "Wi-Fi 网络", pal);
         final int[] wifiModeHolder = new int[] { BandwidthPrefs.getWifiMode() };
-        addSegmentedControl(context, body, new String[] {"省流限速", "官方默认", "高速并发"}, wifiModeHolder, pal);
+        addSegmentedControl(context, body, new String[] {"精准控缓", "官方默认", "全速不限"}, wifiModeHolder, pal);
 
         final int[] wifiSpeedHolder = new int[] { BandwidthPrefs.getWifiSpeedKbps() };
         final int[] wifiBufHolder = new int[] { BandwidthPrefs.getWifiBufferSec() };
-        final TextView tvWifiSpeed = addSliderHeading(context, body, pal);
-        addSpeedSlider(context, body, wifiSpeedHolder, tvWifiSpeed, "省流总上限  ", pal);
         final TextView tvWifiBuf = addSliderHeading(context, body, pal);
-        addBufferSlider(context, body, wifiBufHolder, tvWifiBuf, "最大预缓冲  ", pal);
-
-        addSectionDivider(context, body, pal);
-
-        // Section: Preload MB cap
-        addSubCaption(context, body, "省流模式下超前预下载体积上限（MB）", pal);
-        final EditText etPreloadMb = new EditText(context);
-        etPreloadMb.setInputType(InputType.TYPE_CLASS_NUMBER);
-        etPreloadMb.setText(String.valueOf(BandwidthPrefs.getMaxPreloadAheadMb()));
-        etPreloadMb.setTextColor(pal.text);
-        etPreloadMb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        etPreloadMb.setFontFeatureSettings("tnum");
-        etPreloadMb.setPadding(dp(context, 10), dp(context, 8), dp(context, 10), dp(context, 8));
-        GradientDrawable inputBg = new GradientDrawable();
-        inputBg.setColor(pal.surface);
-        inputBg.setCornerRadius(dp(context, 6));
-        inputBg.setStroke(dp(context, 1), pal.divider);
-        etPreloadMb.setBackground(inputBg);
-        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        inputLp.topMargin = dp(context, 6);
-        body.addView(etPreloadMb, inputLp);
+        addBufferSlider(context, body, wifiBufHolder, tvWifiBuf, "精准缓冲闸门  ", pal);
+        final TextView tvWifiSpeed = addSliderHeading(context, body, pal);
+        addSpeedSlider(context, body, wifiSpeedHolder, tvWifiSpeed, "可选网速封顶  ", pal);
 
         shell.addView(scroll);
         shell.addView(createHairline(context, pal));
@@ -847,7 +831,7 @@ public final class BandwidthUiBridge {
                         swExit.isChecked(),
                         burstHolder[0],
                         hudModeHolder[0],
-                        parseIntSafe(etPreloadMb, 8),
+                        BandwidthPrefs.getMaxPreloadAheadMb(),
                         cellModeHolder[0],
                         cellSpeedHolder[0],
                         cellBufHolder[0],
@@ -1117,7 +1101,7 @@ public final class BandwidthUiBridge {
         SeekBar sb = new SeekBar(ctx);
         styleSeekBar(sb, pal);
         sb.setMax(SPEED_STEPS_KBPS.length - 1);
-        sb.setProgress(nearestIndex(SPEED_STEPS_KBPS, holder[0]));
+        sb.setProgress(nearestSpeedIndex(holder[0]));
         labelTv.setText(prefix + BandwidthPrefs.speedHint(holder[0]));
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -1134,7 +1118,7 @@ public final class BandwidthUiBridge {
     private static void setSpeedSliderValue(
             SeekBar sb, int[] holder, TextView labelTv, String prefix, int kbps) {
         holder[0] = kbps;
-        sb.setProgress(nearestIndex(SPEED_STEPS_KBPS, kbps));
+        sb.setProgress(nearestSpeedIndex(kbps));
         labelTv.setText(prefix + BandwidthPrefs.speedHint(kbps));
     }
 
@@ -1186,18 +1170,33 @@ public final class BandwidthUiBridge {
         if (sec <= 0) {
             return "起播全速窗口  已关闭（从第 1 秒直接限速）";
         }
-        return String.format(Locale.US, "起播全速窗口  前 %d 秒完全不限速、不限 MB，之后接管省流", sec);
+        return String.format(Locale.US, "起播免限速窗口  前 %d 秒无视手动封顶（不限 MB），缓冲闸门照常生效", sec);
     }
 
     private static String formatBufferHint(int sec) {
-        return sec <= 0 ? "不限（跟随播放器默认）" : ("超前 " + sec + " 秒（暂停即止流）");
+        return sec <= 0 ? "不限（跟随播放器默认）" : ("超前 " + sec + " 秒满即止流（回落 2.5s 续传）");
     }
 
     private static String formatCompactKbps(int kbps) {
+        if (kbps <= 0) return "满血";
         if (kbps >= 1024) {
             return (kbps % 1024 == 0) ? ((kbps / 1024) + "M") : String.format(Locale.US, "%.1fM", kbps / 1024.0);
         }
         return kbps + "K";
+    }
+
+    private static int nearestSpeedIndex(int kbps) {
+        if (kbps <= 0) return SPEED_STEPS_KBPS.length - 1;
+        int best = 0;
+        int bestDiff = Integer.MAX_VALUE;
+        for (int i = 0; i < SPEED_STEPS_KBPS.length - 1; i++) {
+            int d = Math.abs(SPEED_STEPS_KBPS[i] - kbps);
+            if (d < bestDiff) {
+                bestDiff = d;
+                best = i;
+            }
+        }
+        return best;
     }
 
     private static int nearestIndex(int[] arr, int val) {
@@ -1230,14 +1229,6 @@ public final class BandwidthUiBridge {
     private static boolean isDarkTheme(Context ctx) {
         int uiMode = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         return uiMode == Configuration.UI_MODE_NIGHT_YES;
-    }
-
-    private static int parseIntSafe(EditText et, int fallback) {
-        try {
-            return Integer.parseInt(et.getText().toString().trim());
-        } catch (Throwable ignored) {
-            return fallback;
-        }
     }
 
     private static FrameLayout findSuitableFrameLayout(View view) {

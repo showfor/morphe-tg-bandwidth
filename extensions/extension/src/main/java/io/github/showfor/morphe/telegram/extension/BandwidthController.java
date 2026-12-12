@@ -18,6 +18,7 @@ public final class BandwidthController {
 
     private static volatile boolean initialized = false;
     private static volatile boolean playbackPlaying = true;
+    private static volatile boolean bufferGateClosed = false;
     private static volatile long nextTokenAvailableMs = 0L;
     private static volatile long lastLogMs = 0L;
     private static volatile boolean currentlyDeferring = false;
@@ -127,14 +128,18 @@ public final class BandwidthController {
     public static int adjustChunkSize(Object op, int originalChunkSize, int currentType, boolean hasStream) {
         if (!isOperationControlled(op, currentType, hasStream)) return originalChunkSize;
         int mode = getEffectiveMode();
+        if (mode == BandwidthPrefs.MODE_BOOST) {
+            return 1048576; // 1 MB chunk (matches speed-boost plugins)
+        }
         if (mode == BandwidthPrefs.MODE_SAVER) {
-            if (isInStartupBurst(op)) return 524288; // 512 KB full speed during startup burst
             int limitKbps = getActiveSpeedLimitKbps();
-            if (limitKbps <= 512) return 65536;       // 64 KB for tight low-speed pacing
-            if (limitKbps <= 2048) return 131072;     // 128 KB for smooth 1-2 MB/s over proxy RTT
-            return 262144;                            // 256 KB for 3-20 MB/s high caps
-        } else if (mode == BandwidthPrefs.MODE_BOOST) {
-            return 524288; // 512 KB chunks for high throughput
+            if (isInStartupBurst(op) || limitKbps <= 0) {
+                return 1048576; // 1 MB full-speed burst!
+            }
+            if (limitKbps <= 512) return 65536;
+            if (limitKbps <= 2048) return 131072;
+            if (limitKbps <= 5120) return 262144;
+            return 524288;
         }
         return originalChunkSize;
     }
@@ -147,14 +152,26 @@ public final class BandwidthController {
     public static int adjustMaxDownloadRequests(Object op, int originalMax, int currentType, boolean hasStream) {
         if (!isOperationControlled(op, currentType, hasStream)) return originalMax;
         int mode = getEffectiveMode();
+        if (mode == BandwidthPrefs.MODE_BOOST) {
+            return 12; // 1 MB x 12 concurrent requests (full boost!)
+        }
         if (mode == BandwidthPrefs.MODE_SAVER) {
-            if (isInStartupBurst(op)) return 6; // Full-speed multi-chunk startup burst
             int limitKbps = getActiveSpeedLimitKbps();
+            int maxBufSec = getActiveMaxBufferSec();
+            double curBufSec = TrafficMeter.getBufferedSeconds();
+
+            if (isInStartupBurst(op) || limitKbps <= 0) {
+                // 1 MB x 12 full-speed burst when buffer is low; taper cleanly near ceiling to prevent overshoot!
+                if (maxBufSec > 0) {
+                    if (curBufSec >= maxBufSec * 0.80) return 1;
+                    if (curBufSec >= maxBufSec * 0.50) return 2;
+                }
+                return 12;
+            }
             if (limitKbps <= 512) return 1;
             if (limitKbps <= 2048) return 2;
-            return 4;
-        } else if (mode == BandwidthPrefs.MODE_BOOST) {
-            return 8; // Safe concurrency boost ceiling
+            if (limitKbps <= 5120) return 4;
+            return 8;
         }
         return originalMax;
     }
@@ -174,6 +191,7 @@ public final class BandwidthController {
             TrafficMeter.resetActiveVideo();
             BandwidthPrefs.clearSessionOverrides();
             nextTokenAvailableMs = 0L;
+            bufferGateClosed = false;
             currentlyDeferring = false;
             lastDeferReason = null;
             playbackPlaying = true;
@@ -230,6 +248,10 @@ public final class BandwidthController {
         return lastDeferReason;
     }
 
+    public static boolean isBufferGateClosed() {
+        return bufferGateClosed;
+    }
+
     public static void onChunkBytesReceived(int bytesReceived) {
         onChunkReceived(null, bytesReceived);
     }
@@ -244,12 +266,15 @@ public final class BandwidthController {
         TrafficMeter.recordBytes(bytesReceived, isStream);
 
         int mode = getEffectiveMode();
-        // Skip token consumption during the short Smart Startup Burst window
+        int limitKbps = getActiveSpeedLimitKbps();
+        // Only engage token-bucket speed cap when user explicitly chose a non-zero speed limit (> 0)
+        // and the pure time-based startup burst window has elapsed.
         if (mode == BandwidthPrefs.MODE_SAVER
+                && limitKbps > 0
                 && (isStream || BandwidthPrefs.isApplyToAllFiles())
                 && !isInStartupBurst(fileLoadOp)
                 && !isAnyVideoInStartupBurst()) {
-            long speedBps = Math.max(64L * 1024L, getActiveSpeedLimitKbps() * 1024L);
+            long speedBps = Math.max(64L * 1024L, limitKbps * 1024L);
             long chunkDurationMs = Math.max(10L, (bytesReceived * 1000L) / speedBps);
             long now = SystemClock.elapsedRealtime();
             synchronized (BandwidthController.class) {
@@ -294,21 +319,27 @@ public final class BandwidthController {
                 delayMs = 350L;
                 reason = "paused";
             }
-        } else if (mode == BandwidthPrefs.MODE_SAVER && !isInStartupBurst(fileLoadOp)) {
+        } else if (mode == BandwidthPrefs.MODE_SAVER) {
             if (activeStream) {
                 int maxBufSec = getActiveMaxBufferSec();
                 long maxBufUs = maxBufSec * 1_000_000L;
                 long curBufUs = TrafficMeter.getBufferedDurationUs();
-                long maxAheadBytes = BandwidthPrefs.getMaxPreloadAheadMb() * 1024L * 1024L;
-                long ahead = st != null ? Math.max(0L, downloadedBytes - st.readOffset) : 0L;
-
-                if ((maxBufSec > 0 && curBufUs >= maxBufUs)
-                        || (st != null && ahead >= maxAheadBytes && curBufUs >= 2_000_000L)) {
-                    delayMs = 300L;
-                    reason = "buffer_cap";
+                if (maxBufSec > 0) {
+                    // Hysteresis buffer gate ALWAYS enforced (even during startup) so fast networks never over-download whole videos!
+                    long reopenUs = Math.max(2_000_000L, maxBufUs - 2_500_000L);
+                    if (curBufUs >= maxBufUs) {
+                        bufferGateClosed = true;
+                    } else if (curBufUs <= reopenUs) {
+                        bufferGateClosed = false;
+                    }
+                    if (bufferGateClosed) {
+                        delayMs = 250L;
+                        reason = "buffer_cap";
+                    }
                 }
             }
-            if (delayMs == 0L) {
+            // Optional speed cap is bypassed during the pure time-based startup burst window (no MB cap)
+            if (delayMs == 0L && getActiveSpeedLimitKbps() > 0 && !isInStartupBurst(fileLoadOp)) {
                 long now = SystemClock.elapsedRealtime();
                 long wait = nextTokenAvailableMs - now;
                 if (wait > 15L) {
@@ -339,15 +370,22 @@ public final class BandwidthController {
         if (BandwidthPrefs.isStopOnPause() && !playbackPlaying && bufferedDurationUs >= 1_500_000L) {
             return false;
         }
-        // During the pure time-based startup burst window (default 10s), do not restrict ExoPlayer buffering!
-        if (isAnyVideoInStartupBurst()) {
-            return true;
-        }
         int mode = getEffectiveMode();
         if (mode == BandwidthPrefs.MODE_SAVER) {
             int maxSec = getActiveMaxBufferSec();
-            if (maxSec > 0 && bufferedDurationUs >= maxSec * 1_000_000L) {
-                return false;
+            if (maxSec > 0) {
+                long maxUs = maxSec * 1_000_000L;
+                long reopenUs = Math.max(2_000_000L, maxUs - 2_500_000L);
+                if (bufferedDurationUs >= maxUs) {
+                    bufferGateClosed = true;
+                    return false;
+                }
+                if (bufferedDurationUs <= reopenUs) {
+                    bufferGateClosed = false;
+                }
+                if (bufferGateClosed) {
+                    return false;
+                }
             }
         }
         return true;
@@ -355,6 +393,7 @@ public final class BandwidthController {
 
     public static void wakeAllDeferredOperations() {
         nextTokenAvailableMs = 0L;
+        bufferGateClosed = false;
         currentlyDeferring = false;
         lastDeferReason = null;
         synchronized (pendingRetries) {

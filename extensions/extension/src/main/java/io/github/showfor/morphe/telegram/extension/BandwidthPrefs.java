@@ -46,12 +46,12 @@ public final class BandwidthPrefs {
     private static volatile int maxPreloadAheadMb = 8;
 
     private static volatile int cellMode = MODE_SAVER;
-    private static volatile int cellSpeedKbps = 2048; // 2 MB/s default for smooth 1080p without lag
+    private static volatile int cellSpeedKbps = 0; // 0 = unlimited full-speed (1MB x 12) governed strictly by buffer gate!
     private static volatile int cellBufferSec = 15;
 
     private static volatile int wifiMode = MODE_BOOST;
-    private static volatile int wifiSpeedKbps = 5120; // 5 MB/s default if Wi-Fi switches to Saver
-    private static volatile int wifiBufferSec = 20;
+    private static volatile int wifiSpeedKbps = 0; // 0 = unlimited full-speed
+    private static volatile int wifiBufferSec = 25;
 
     // Temporary in-memory overrides for the active video session
     private static volatile int sessionOverrideMode = -1;
@@ -94,12 +94,12 @@ public final class BandwidthPrefs {
         maxPreloadAheadMb = clamp(p.getInt(KEY_MAX_PRELOAD_MB, 8), 1, 128);
 
         cellMode = clamp(p.getInt(KEY_CELL_MODE, MODE_SAVER), MODE_SAVER, MODE_BOOST);
-        cellSpeedKbps = clamp(p.getInt(KEY_CELL_SPEED_KBPS, 2048), 128, 102400);
+        cellSpeedKbps = clamp(p.getInt(KEY_CELL_SPEED_KBPS, 0), 0, 102400);
         cellBufferSec = clamp(p.getInt(KEY_CELL_BUFFER_SEC, 15), 0, 120);
 
         wifiMode = clamp(p.getInt(KEY_WIFI_MODE, MODE_BOOST), MODE_SAVER, MODE_BOOST);
-        wifiSpeedKbps = clamp(p.getInt(KEY_WIFI_SPEED_KBPS, 5120), 128, 102400);
-        wifiBufferSec = clamp(p.getInt(KEY_WIFI_BUFFER_SEC, 20), 0, 120);
+        wifiSpeedKbps = clamp(p.getInt(KEY_WIFI_SPEED_KBPS, 0), 0, 102400);
+        wifiBufferSec = clamp(p.getInt(KEY_WIFI_BUFFER_SEC, 25), 0, 120);
     }
 
     public static void saveAll(
@@ -126,11 +126,11 @@ public final class BandwidthPrefs {
         maxPreloadAheadMb = clamp(preloadMb, 1, 128);
 
         cellMode = clamp(cMode, MODE_SAVER, MODE_BOOST);
-        cellSpeedKbps = clamp(cSpeedKbps, 128, 102400);
+        cellSpeedKbps = clamp(cSpeedKbps, 0, 102400);
         cellBufferSec = clamp(cBufSec, 0, 120);
 
         wifiMode = clamp(wMode, MODE_SAVER, MODE_BOOST);
-        wifiSpeedKbps = clamp(wSpeedKbps, 128, 102400);
+        wifiSpeedKbps = clamp(wSpeedKbps, 0, 102400);
         wifiBufferSec = clamp(wBufSec, 0, 120);
 
         SharedPreferences p = prefs;
@@ -199,13 +199,16 @@ public final class BandwidthPrefs {
 
     public static String modeLabel(int mode) {
         switch (mode) {
-            case MODE_SAVER: return "省流限速";
-            case MODE_BOOST: return "高速并发";
+            case MODE_SAVER: return "精准控缓";
+            case MODE_BOOST: return "全速不限";
             default: return "官方默认";
         }
     }
 
     public static String speedHint(int kbps) {
+        if (kbps <= 0) {
+            return "不限速（1 MB 块 × 12 并发满血拉流，仅靠缓冲闸门省流）";
+        }
         double mbps = (kbps * 8.0) / 1024.0;
         String quality;
         if (kbps <= 384) {
