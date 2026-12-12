@@ -184,11 +184,13 @@ val bidirectionalBandwidthPatch = patch(
                         downloadedBytesField = ref
                     }
                 }
-                if (insn is ReferenceInstruction && insn.reference is MethodReference) {
+                if (limitMoveResultIdx < 0 && insn is ReferenceInstruction && insn.reference is MethodReference) {
                     val mref = insn.reference as MethodReference
                     if (mref.definingClass == "Lorg/telegram/tgnet/NativeByteBuffer;" && mref.name == "limit") {
                         val next = procInsns.getOrNull(i + 1)
                         if (next != null && next.opcode == Opcode.MOVE_RESULT && next is OneRegisterInstruction) {
+                            // Capture the FIRST NativeByteBuffer.limit() in the unconditional main path
+                            // (later limit() calls live inside CDN/secret-chat encryption branches!)
                             limitMoveResultIdx = i + 1
                             limitReg = next.registerA
                         }

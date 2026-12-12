@@ -15,16 +15,22 @@ public final class BandwidthController {
     public static final String TAG = "MorpheTG-BW";
     private static final int FILE_TYPE_VIDEO = 33554432; // ConnectionsManager.FileTypeVideo
 
+    // Smart Startup Burst thresholds: first 1.5 MB OR first 2.0s OR 2.5s buffered -> instant first frame!
+    private static final long STARTUP_BURST_MAX_BYTES = 1536L * 1024L;
+    private static final long STARTUP_BURST_MAX_MS = 2000L;
+    private static final long STARTUP_BURST_BUFFER_US = 2_500_000L;
+
     private static volatile boolean initialized = false;
     private static volatile boolean playbackPlaying = true;
     private static volatile long nextTokenAvailableMs = 0L;
     private static volatile long lastLogMs = 0L;
+    private static volatile boolean currentlyDeferring = false;
+    private static volatile String lastDeferReason = null;
 
     // Cached Method handle for FileLoadOperation.startDownloadRequest(int)
     private static volatile Method cachedStartMethod = null;
     private static volatile String cachedStartMethodName = null;
 
-    // Track per-FileLoadOperation stream state using weak keys to avoid leaking operations
     private static final Map<Object, StreamState> streamStates =
             Collections.synchronizedMap(new WeakHashMap<Object, StreamState>());
 
@@ -35,6 +41,7 @@ public final class BandwidthController {
         volatile long totalSize;
         volatile long readOffset;
         volatile long downloadedSinceOpen;
+        volatile long openTimeMs;
         volatile boolean isVideo;
     }
 
@@ -57,6 +64,7 @@ public final class BandwidthController {
         } catch (Throwable ignored) {}
         BandwidthPrefs.init(context);
         NetworkWatcher.init(context);
+        TrafficMeter.sampleKernelStats();
         if (!initialized) {
             initialized = true;
             Log.i(TAG, "BandwidthController initialized. net=" + NetworkWatcher.networkLabel()
@@ -90,6 +98,34 @@ public final class BandwidthController {
         return op != null && streamStates.containsKey(op);
     }
 
+    /**
+     * Returns true while a freshly opened video is inside the Smart Startup Burst window
+     * so the first frame opens instantly before Saver throttling engages.
+     */
+    public static boolean isInStartupBurst(Object op) {
+        if (!BandwidthPrefs.isStartupBurstEnabled()) return false;
+        if (BandwidthPrefs.isPreloadFrozen()) return false;
+        if (getEffectiveMode() != BandwidthPrefs.MODE_SAVER) return false;
+        StreamState st = op != null ? streamStates.get(op) : null;
+        if (st == null || !st.isVideo) return false;
+        long elapsed = SystemClock.elapsedRealtime() - st.openTimeMs;
+        if (elapsed > STARTUP_BURST_MAX_MS) return false;
+        if (st.downloadedSinceOpen >= STARTUP_BURST_MAX_BYTES) return false;
+        if (TrafficMeter.getBufferedDurationUs() >= STARTUP_BURST_BUFFER_US) return false;
+        return true;
+    }
+
+    public static boolean isAnyVideoInStartupBurst() {
+        if (!BandwidthPrefs.isStartupBurstEnabled() || getEffectiveMode() != BandwidthPrefs.MODE_SAVER) {
+            return false;
+        }
+        long age = TrafficMeter.getActiveVideoAgeMs();
+        return age > 0L && age < STARTUP_BURST_MAX_MS
+                && TrafficMeter.getActiveVideoBytes() < STARTUP_BURST_MAX_BYTES
+                && TrafficMeter.getBufferedDurationUs() < STARTUP_BURST_BUFFER_US
+                && playbackPlaying;
+    }
+
     public static int adjustChunkSize(Object op, int originalChunkSize, int currentType, boolean hasStream) {
         if (!isOperationControlled(op, currentType, hasStream)) return originalChunkSize;
         int mode = getEffectiveMode();
@@ -110,7 +146,8 @@ public final class BandwidthController {
         if (!isOperationControlled(op, currentType, hasStream)) return originalMax;
         int mode = getEffectiveMode();
         if (mode == BandwidthPrefs.MODE_SAVER) {
-            return 1; // Strictly 1 in-flight chunk so rate limit and pause cutoff are instant
+            // Allow 3 concurrent 64KB chunks only during the <2s startup burst for fast first frame, then 1!
+            return isInStartupBurst(op) ? 3 : 1;
         } else if (mode == BandwidthPrefs.MODE_BOOST) {
             return 8; // Safe concurrency boost ceiling
         }
@@ -123,19 +160,25 @@ public final class BandwidthController {
         StreamState st = new StreamState();
         st.totalSize = docSize;
         st.readOffset = startOffset;
+        st.openTimeMs = SystemClock.elapsedRealtime();
         st.isVideo = isVideo;
         streamStates.put(fileLoadOp, st);
         if (isVideo) {
             TrafficMeter.resetActiveVideo();
             BandwidthPrefs.clearSessionOverrides();
+            nextTokenAvailableMs = 0L;
+            currentlyDeferring = false;
+            lastDeferReason = null;
             playbackPlaying = true;
             Log.i(TAG, "Stream open: size=" + TrafficMeter.formatBytes(docSize)
                     + " mode=" + BandwidthPrefs.modeLabel(getEffectiveMode())
-                    + " limit=" + getActiveSpeedLimitKbps() + "KB/s buf=" + getActiveMaxBufferSec() + "s");
+                    + " limit=" + getActiveSpeedLimitKbps() + "KB/s buf=" + getActiveMaxBufferSec() + "s"
+                    + " burst=" + BandwidthPrefs.isStartupBurstEnabled());
         }
     }
 
     public static void onStreamRead(Object fileLoadOp, long currentOffset) {
+        TrafficMeter.markStreamRead();
         if (fileLoadOp == null) return;
         StreamState st = streamStates.get(fileLoadOp);
         if (st != null) {
@@ -148,6 +191,9 @@ public final class BandwidthController {
         streamStates.remove(fileLoadOp);
         cancelPendingRetry(fileLoadOp);
         BandwidthPrefs.clearSessionOverrides();
+        TrafficMeter.clearBufferOnly();
+        currentlyDeferring = false;
+        lastDeferReason = null;
         Log.i(TAG, "Stream close: activeVideoDownloaded=" + TrafficMeter.formatBytes(TrafficMeter.getActiveVideoBytes()));
     }
 
@@ -155,12 +201,21 @@ public final class BandwidthController {
         boolean prev = playbackPlaying;
         playbackPlaying = playing;
         if (!prev && playing) {
+            currentlyDeferring = false;
             wakeAllDeferredOperations();
         }
     }
 
     public static boolean isPlaybackPlaying() {
         return playbackPlaying;
+    }
+
+    public static boolean isCurrentlyPausedStopped() {
+        return currentlyDeferring && ("paused".equals(lastDeferReason) || "buffer_cap".equals(lastDeferReason));
+    }
+
+    public static String getLastDeferReason() {
+        return lastDeferReason;
     }
 
     public static void onChunkBytesReceived(int bytesReceived) {
@@ -177,23 +232,22 @@ public final class BandwidthController {
         TrafficMeter.recordBytes(bytesReceived, isStream);
 
         int mode = getEffectiveMode();
-        if (mode == BandwidthPrefs.MODE_SAVER && (isStream || BandwidthPrefs.isApplyToAllFiles())) {
+        // Skip token consumption during the short Smart Startup Burst window
+        if (mode == BandwidthPrefs.MODE_SAVER
+                && (isStream || BandwidthPrefs.isApplyToAllFiles())
+                && !isInStartupBurst(fileLoadOp)
+                && !isAnyVideoInStartupBurst()) {
             long speedBps = Math.max(64L * 1024L, getActiveSpeedLimitKbps() * 1024L);
             long chunkDurationMs = Math.max(10L, (bytesReceived * 1000L) / speedBps);
             long now = SystemClock.elapsedRealtime();
             synchronized (BandwidthController.class) {
                 long base = Math.max(now, nextTokenAvailableMs);
-                // Cap debt accumulation to 1.5s so UI speed changes feel instantaneous
                 nextTokenAvailableMs = Math.min(now + 1500L, base + chunkDurationMs);
             }
         }
         maybeLogTelemetry();
     }
 
-    /**
-     * Called at entry of FileLoadOperation.startDownloadRequest(int).
-     * Returns true if the caller MUST return immediately (a non-blocking retry was scheduled).
-     */
     public static boolean shouldDeferStart(
             Object fileLoadOp,
             String startMethodName,
@@ -221,7 +275,7 @@ public final class BandwidthController {
                 delayMs = 350L;
                 reason = "paused";
             }
-        } else if (mode == BandwidthPrefs.MODE_SAVER) {
+        } else if (mode == BandwidthPrefs.MODE_SAVER && !isInStartupBurst(fileLoadOp)) {
             if (activeStream) {
                 int maxBufSec = getActiveMaxBufferSec();
                 long maxBufUs = maxBufSec * 1_000_000L;
@@ -246,19 +300,19 @@ public final class BandwidthController {
         }
 
         if (delayMs <= 0L) {
+            currentlyDeferring = false;
+            lastDeferReason = null;
             cancelPendingRetry(fileLoadOp);
             return false;
         }
 
+        currentlyDeferring = true;
+        lastDeferReason = reason;
         scheduleRetry(fileLoadOp, startMethodName, delayMs);
         maybeLogDefer(reason, delayMs);
         return true;
     }
 
-    /**
-     * Called from DefaultLoadControl.shouldContinueLoading(Parameters).
-     * Returns false to stop ExoPlayer from pulling more video data.
-     */
     public static boolean allowExoContinueLoading(long bufferedDurationUs) {
         TrafficMeter.setBufferedDurationUs(bufferedDurationUs);
         if (!BandwidthPrefs.isMasterEnabled()) return true;
@@ -278,6 +332,8 @@ public final class BandwidthController {
 
     public static void wakeAllDeferredOperations() {
         nextTokenAvailableMs = 0L;
+        currentlyDeferring = false;
+        lastDeferReason = null;
         synchronized (pendingRetries) {
             for (PendingRetry pr : pendingRetries.values()) {
                 if (pr != null) {
@@ -340,9 +396,10 @@ public final class BandwidthController {
         if (now - lastLogMs >= 2000L) {
             lastLogMs = now;
             Log.i(TAG, "speed=" + TrafficMeter.formatSpeed(TrafficMeter.getCurrentSpeedBps())
+                    + " (hook=" + TrafficMeter.formatSpeed(TrafficMeter.getHookedSpeedBps())
+                    + " uid=" + TrafficMeter.formatSpeed(TrafficMeter.getKernelSpeedBps()) + ")"
                     + " buf=" + String.format(java.util.Locale.US, "%.1fs", TrafficMeter.getBufferedSeconds())
                     + " video=" + TrafficMeter.formatBytes(TrafficMeter.getActiveVideoBytes())
-                    + " session=" + TrafficMeter.formatBytes(TrafficMeter.getSessionTotalBytes())
                     + " mode=" + BandwidthPrefs.modeLabel(getEffectiveMode()));
         }
     }

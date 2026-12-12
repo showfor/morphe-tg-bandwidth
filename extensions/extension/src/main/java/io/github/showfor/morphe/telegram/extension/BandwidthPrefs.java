@@ -8,12 +8,19 @@ public final class BandwidthPrefs {
     public static final int MODE_DEFAULT = 1;
     public static final int MODE_BOOST = 2;
 
+    public static final int HUD_OFF = 0;
+    public static final int HUD_AUTO_FADE = 1;
+    public static final int HUD_ALWAYS_ON = 2;
+
     private static final String PREF_NAME = "morphe_tg_bandwidth_v1";
 
     private static final String KEY_MASTER_ENABLED = "master_enabled";
     private static final String KEY_APPLY_ALL_FILES = "apply_all_files";
     private static final String KEY_STOP_ON_PAUSE = "stop_on_pause";
-    private static final String KEY_SHOW_HUD = "show_hud";
+    private static final String KEY_STARTUP_BURST = "startup_burst";
+    private static final String KEY_HUD_MODE = "hud_mode";
+    private static final String KEY_HUD_POS_X = "hud_pos_x";
+    private static final String KEY_HUD_POS_Y = "hud_pos_y";
     private static final String KEY_MAX_PRELOAD_MB = "max_preload_mb";
 
     private static final String KEY_CELL_MODE = "cell_mode";
@@ -30,7 +37,10 @@ public final class BandwidthPrefs {
     private static volatile boolean masterEnabled = true;
     private static volatile boolean applyToAllFiles = false;
     private static volatile boolean stopOnPause = true;
-    private static volatile boolean showHud = true;
+    private static volatile boolean startupBurstEnabled = true;
+    private static volatile int hudMode = HUD_AUTO_FADE;
+    private static volatile float hudPosX = -1f; // -1 = default top-center
+    private static volatile float hudPosY = -1f;
     private static volatile int maxPreloadAheadMb = 3;
 
     private static volatile int cellMode = MODE_SAVER;
@@ -74,7 +84,10 @@ public final class BandwidthPrefs {
         masterEnabled = p.getBoolean(KEY_MASTER_ENABLED, true);
         applyToAllFiles = p.getBoolean(KEY_APPLY_ALL_FILES, false);
         stopOnPause = p.getBoolean(KEY_STOP_ON_PAUSE, true);
-        showHud = p.getBoolean(KEY_SHOW_HUD, true);
+        startupBurstEnabled = p.getBoolean(KEY_STARTUP_BURST, true);
+        hudMode = clamp(p.getInt(KEY_HUD_MODE, HUD_AUTO_FADE), HUD_OFF, HUD_ALWAYS_ON);
+        hudPosX = p.getFloat(KEY_HUD_POS_X, -1f);
+        hudPosY = p.getFloat(KEY_HUD_POS_Y, -1f);
         maxPreloadAheadMb = clamp(p.getInt(KEY_MAX_PRELOAD_MB, 3), 1, 64);
 
         cellMode = clamp(p.getInt(KEY_CELL_MODE, MODE_SAVER), MODE_SAVER, MODE_BOOST);
@@ -90,7 +103,8 @@ public final class BandwidthPrefs {
             boolean master,
             boolean allFiles,
             boolean pauseStop,
-            boolean hud,
+            boolean startupBurst,
+            int hudDisplayMode,
             int preloadMb,
             int cMode,
             int cSpeedKbps,
@@ -102,7 +116,8 @@ public final class BandwidthPrefs {
         masterEnabled = master;
         applyToAllFiles = allFiles;
         stopOnPause = pauseStop;
-        showHud = hud;
+        startupBurstEnabled = startupBurst;
+        hudMode = clamp(hudDisplayMode, HUD_OFF, HUD_ALWAYS_ON);
         maxPreloadAheadMb = clamp(preloadMb, 1, 64);
 
         cellMode = clamp(cMode, MODE_SAVER, MODE_BOOST);
@@ -119,7 +134,8 @@ public final class BandwidthPrefs {
                     .putBoolean(KEY_MASTER_ENABLED, masterEnabled)
                     .putBoolean(KEY_APPLY_ALL_FILES, applyToAllFiles)
                     .putBoolean(KEY_STOP_ON_PAUSE, stopOnPause)
-                    .putBoolean(KEY_SHOW_HUD, showHud)
+                    .putBoolean(KEY_STARTUP_BURST, startupBurstEnabled)
+                    .putInt(KEY_HUD_MODE, hudMode)
                     .putInt(KEY_MAX_PRELOAD_MB, maxPreloadAheadMb)
                     .putInt(KEY_CELL_MODE, cellMode)
                     .putInt(KEY_CELL_SPEED_KBPS, cellSpeedKbps)
@@ -131,10 +147,27 @@ public final class BandwidthPrefs {
         }
     }
 
+    public static void saveHudPosition(float x, float y) {
+        hudPosX = x;
+        hudPosY = y;
+        SharedPreferences p = prefs;
+        if (p != null) {
+            p.edit().putFloat(KEY_HUD_POS_X, x).putFloat(KEY_HUD_POS_Y, y).apply();
+        }
+    }
+
+    public static void resetHudPosition() {
+        saveHudPosition(-1f, -1f);
+    }
+
     public static boolean isMasterEnabled() { return masterEnabled; }
     public static boolean isApplyToAllFiles() { return applyToAllFiles; }
     public static boolean isStopOnPause() { return stopOnPause; }
-    public static boolean isShowHud() { return showHud; }
+    public static boolean isStartupBurstEnabled() { return startupBurstEnabled; }
+    public static int getHudMode() { return hudMode; }
+    public static boolean isShowHud() { return hudMode != HUD_OFF; }
+    public static float getHudPosX() { return hudPosX; }
+    public static float getHudPosY() { return hudPosY; }
     public static int getMaxPreloadAheadMb() { return maxPreloadAheadMb; }
 
     public static int getCellMode() { return cellMode; }
@@ -162,6 +195,26 @@ public final class BandwidthPrefs {
             case MODE_BOOST: return "高速并发";
             default: return "官方默认";
         }
+    }
+
+    public static String speedHint(int kbps) {
+        double mbps = (kbps * 8.0) / 1024.0;
+        String quality;
+        if (kbps <= 256) {
+            quality = "480p 极限省流";
+        } else if (kbps <= 600) {
+            quality = "720p 流畅";
+        } else if (kbps <= 1200) {
+            quality = "1080p 流畅";
+        } else if (kbps <= 2500) {
+            quality = "高码率 1080p";
+        } else {
+            quality = "超清 / 4K";
+        }
+        if (kbps >= 1024 && kbps % 1024 == 0) {
+            return String.format(java.util.Locale.US, "%d MB/s（≈ %.1f Mbps · %s）", kbps / 1024, mbps, quality);
+        }
+        return String.format(java.util.Locale.US, "%d KB/s（≈ %.1f Mbps · %s）", kbps, mbps, quality);
     }
 
     private static int clamp(int v, int min, int max) {
