@@ -101,6 +101,11 @@ public final class BandwidthController {
         return originalChunkSize;
     }
 
+    public static int calcMaxCdnParts(int chunkSize) {
+        if (chunkSize <= 0) chunkSize = 131072;
+        return (int) (2097152000L / (long) chunkSize);
+    }
+
     public static int adjustMaxDownloadRequests(Object op, int originalMax, int currentType, boolean hasStream) {
         if (!isOperationControlled(op, currentType, hasStream)) return originalMax;
         int mode = getEffectiveMode();

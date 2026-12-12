@@ -204,11 +204,12 @@ val bidirectionalBandwidthPatch = patch(
                 "dlBytes=$downloadedBytesField streamField=$streamFieldOnOp limitIdx=$limitMoveResultIdx"
         )
 
-        // 3. Hook FileLoadOperation.updateParams() before return-void (when present)
+        // 3. Hook FileLoadOperation.updateParams() before return-void using ONLY v0..v2 (never clobbering p0 or exceeding registerCount!)
         if (updateParamsMethod != null && chunkSizeField != null && maxCdnPartsField != null && byteReqFields.isNotEmpty()) {
             val updateInsns = updateParamsMethod.implementation!!.instructions.toList()
+            val updateLocalRegs = updateParamsMethod.implementation!!.registerCount - 1 // minus p0
             val retIdx = updateInsns.indexOfLast { it.opcode == Opcode.RETURN_VOID }
-            if (retIdx >= 0) {
+            if (retIdx >= 0 && updateLocalRegs >= 3) {
                 val loadType = if (currentTypeField != null) {
                     "iget v1, p0, ${currentTypeField.definingClass}->${currentTypeField.name}:I"
                 } else {
@@ -239,11 +240,9 @@ val bidirectionalBandwidthPatch = patch(
                         invoke-static { p0, v0, v1, v2 }, $EXTENSION_CLASS_CONTROLLER->adjustChunkSize(Ljava/lang/Object;IIZ)I
                         move-result v0
                         iput v0, p0, ${chunkSizeField.definingClass}->${chunkSizeField.name}:I
-                        const-wide/32 v3, 2097152000
-                        int-to-long v5, v0
-                        div-long/2addr v3, v5
-                        long-to-int v3, v3
-                        iput v3, p0, ${maxCdnPartsField.definingClass}->${maxCdnPartsField.name}:I
+                        invoke-static { v0 }, $EXTENSION_CLASS_CONTROLLER->calcMaxCdnParts(I)I
+                        move-result v0
+                        iput v0, p0, ${maxCdnPartsField.definingClass}->${maxCdnPartsField.name}:I
                         iget-byte v0, p0, ${byteReqFields.first().definingClass}->${byteReqFields.first().name}:B
                         invoke-static { p0, v0, v1, v2 }, $EXTENSION_CLASS_CONTROLLER->adjustMaxDownloadRequests(Ljava/lang/Object;IIZ)I
                         move-result v0
@@ -255,14 +254,16 @@ val bidirectionalBandwidthPatch = patch(
         }
 
         // 4. Hook FileLoadOperation.startDownloadRequest(int) at index 0
+        // CRITICAL: keep v0 = this (Object) intact for invoke-static/range { v0 .. v7 }!
+        // Use v4 as scratch for clamping currentMaxDownloadRequests; read all fields through v0 (4-bit safe).
         val loadTypeStart = if (currentTypeField != null) {
-            "iget v2, p0, ${currentTypeField.definingClass}->${currentTypeField.name}:I"
+            "iget v2, v0, ${currentTypeField.definingClass}->${currentTypeField.name}:I"
         } else {
             "const/4 v2, 0x0"
         }
         val loadHasStreamStart = if (streamFieldOnOp != null) {
             """
-                iget-object v3, p0, ${streamFieldOnOp.definingClass}->${streamFieldOnOp.name}:${streamFieldOnOp.type}
+                iget-object v3, v0, ${streamFieldOnOp.definingClass}->${streamFieldOnOp.name}:${streamFieldOnOp.type}
                 if-eqz v3, :morphe_no_stream_sd
                 const/4 v3, 0x1
                 goto :morphe_stream_done_sd
@@ -274,21 +275,21 @@ val bidirectionalBandwidthPatch = patch(
             "const/4 v3, 0x0"
         }
         val loadDlBytes = if (downloadedBytesField != null) {
-            "iget-wide v4, p0, ${downloadedBytesField.definingClass}->${downloadedBytesField.name}:J"
+            "iget-wide v4, v0, ${downloadedBytesField.definingClass}->${downloadedBytesField.name}:J"
         } else {
             "const-wide/16 v4, 0x0"
         }
         val loadTotalBytes = if (totalBytesField != null) {
-            "iget-wide v6, p0, ${totalBytesField.definingClass}->${totalBytesField.name}:J"
+            "iget-wide v6, v0, ${totalBytesField.definingClass}->${totalBytesField.name}:J"
         } else {
             "const-wide/16 v6, 0x0"
         }
         val clampCurMaxReq = if (currentMaxReqField != null) {
             """
-                iget v0, p0, ${currentMaxReqField.definingClass}->${currentMaxReqField.name}:I
-                invoke-static { p0, v0, v2, v3 }, $EXTENSION_CLASS_CONTROLLER->adjustMaxDownloadRequests(Ljava/lang/Object;IIZ)I
-                move-result v0
-                iput v0, p0, ${currentMaxReqField.definingClass}->${currentMaxReqField.name}:I
+                iget v4, v0, ${currentMaxReqField.definingClass}->${currentMaxReqField.name}:I
+                invoke-static { v0, v4, v2, v3 }, $EXTENSION_CLASS_CONTROLLER->adjustMaxDownloadRequests(Ljava/lang/Object;IIZ)I
+                move-result v4
+                iput v4, v0, ${currentMaxReqField.definingClass}->${currentMaxReqField.name}:I
             """.trimIndent()
         } else {
             ""

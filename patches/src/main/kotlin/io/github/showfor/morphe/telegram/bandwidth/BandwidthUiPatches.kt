@@ -37,7 +37,7 @@ val settingsPanelPatch = patch(
         method.addInstructions(
             retIdx,
             """
-                invoke-static { p1, v$retReg }, $EXTENSION_CLASS_UI->attachDataSettingsEntry(Landroid/content/Context;Landroid/view/View;)V
+                invoke-static/range { v$retReg .. v$retReg }, $EXTENSION_CLASS_UI->attachDataSettingsEntry(Landroid/view/View;)V
             """
         )
         log.info("Hooked DataSettingsActivity.createView return register v$retReg")

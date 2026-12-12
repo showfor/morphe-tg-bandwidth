@@ -38,8 +38,10 @@ public final class BandwidthUiBridge {
     /**
      * Additive, collision-free entry injected onto DataSettingsActivity's root FrameLayout.
      */
-    public static void attachDataSettingsEntry(final Context context, View fragmentView) {
-        if (context == null || !(fragmentView instanceof FrameLayout)) return;
+    public static void attachDataSettingsEntry(View fragmentView) {
+        if (!(fragmentView instanceof FrameLayout)) return;
+        final Context context = fragmentView.getContext();
+        if (context == null) return;
         BandwidthController.init(context);
         FrameLayout root = (FrameLayout) fragmentView;
         if (root.findViewWithTag(TAG_SETTINGS_FAB) != null) return;
