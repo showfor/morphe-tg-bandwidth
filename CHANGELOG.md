@@ -1,3 +1,9 @@
+## [1.3.0](https://github.com/showfor/morphe-tg-bandwidth/compare/v1.2.0...v1.3.0) (2026-12-12)
+
+### ✨ New Features
+
+* redesign UI with minimalist Notion aesthetic (zero emojis, status dots, segmented pills, tabular numerals) ([95c7e2a](https://github.com/showfor/morphe-tg-bandwidth/commit/95c7e2a5c65c4e09d8774b7d784412390868b9f1))
+
 ## [1.2.0](https://github.com/showfor/morphe-tg-bandwidth/compare/v1.1.0...v1.2.0) (2026-12-12)
 
 ### ✨ New Features

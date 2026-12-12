@@ -3,7 +3,7 @@
 > An independent, minimal, conflict-free **Morphe `.mpp` patch source** for official Telegram Android (`org.telegram.messenger` and `org.telegram.messenger.web`).
 
 <!-- PATCHES_START -->
-> **[v1.2.0](https://github.com/showfor/morphe-tg-bandwidth/releases/tag/v1.2.0)**&nbsp;&nbsp;&middot;&nbsp;&nbsp;`main`&nbsp;&nbsp;&middot;&nbsp;&nbsp;**8 patches** across **2 apps**&nbsp;&nbsp;&middot;&nbsp;&nbsp;[Full details](PATCHES.md)
+> **[v1.3.0](https://github.com/showfor/morphe-tg-bandwidth/releases/tag/v1.3.0)**&nbsp;&nbsp;&middot;&nbsp;&nbsp;`main`&nbsp;&nbsp;&middot;&nbsp;&nbsp;**8 patches** across **2 apps**&nbsp;&nbsp;&middot;&nbsp;&nbsp;[Full details](PATCHES.md)
 
 | # | App | Patches | Version | Package |
 |---|---|---|---|---|
