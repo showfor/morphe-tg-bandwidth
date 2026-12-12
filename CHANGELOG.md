@@ -1,3 +1,9 @@
+## [1.0.1](https://github.com/showfor/morphe-tg-bandwidth/compare/v1.0.0...v1.0.1) (2026-12-12)
+
+### 🐛 Bug Fixes
+
+* support Telegram 12.10.1 fingerprints, ExoPlayer2, ApplicationLoader, and safe high-register hooks ([874022d](https://github.com/showfor/morphe-tg-bandwidth/commit/874022d99e080f19e595be6234ca9a2a3d80c135))
+
 ## 1.0.0 (2026-12-12)
 
 ### ✨ New Features
