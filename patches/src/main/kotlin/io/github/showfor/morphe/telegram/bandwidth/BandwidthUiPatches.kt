@@ -6,6 +6,8 @@ import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import io.github.showfor.morphe.telegram.shared.Constants.COMPATIBILITY_TELEGRAM
 import io.github.showfor.morphe.telegram.shared.Constants.COMPATIBILITY_TELEGRAM_WEB
@@ -55,10 +57,15 @@ val videoPlayerHudPatch = patch(
 
     execute {
         val log = Logger.getLogger("VideoPlayerHudPatch")
-        val method = PhotoViewerUpdatePlayerStateFingerprint.method
-        val insns = method.implementation!!.instructions.toList()
 
-        // Find the `setKeepScreenOn(Z)V` call to grab the live video View register without hardcoding any obfuscated field name!
+        // Support BOTH (boolean playWhenReady, int playbackState) [12.10.1] AND (int playbackState, boolean playWhenReady) [13.4.6]!
+        val ziMethod = PhotoViewerUpdatePlayerStateZIFingerprint.methodOrNull
+        val izMethod = if (ziMethod == null) PhotoViewerUpdatePlayerStateIZFingerprint.methodOrNull else null
+        val method = ziMethod ?: izMethod
+            ?: error("Could not locate PhotoViewer.updatePlayerState((Z,I) or (I,Z))")
+        val isZI = ziMethod != null
+
+        val insns = method.implementation!!.instructions.toList()
         var hookIdx = -1
         var viewReg = -1
         for (i in insns.indices) {
@@ -67,7 +74,7 @@ val videoPlayerHudPatch = patch(
                 val mref = insn.reference as MethodReference
                 if (mref.name == "setKeepScreenOn" && insn is FiveRegisterInstruction) {
                     hookIdx = i
-                    viewReg = insn.registerC // receiver of view.setKeepScreenOn(...)
+                    viewReg = insn.registerC
                     break
                 }
             }
@@ -77,14 +84,46 @@ val videoPlayerHudPatch = patch(
             error("Could not locate setKeepScreenOn receiver in PhotoViewer player state method")
         }
 
-        // PhotoViewer method signature: (int playbackState [p1], boolean playWhenReady [p2])
-        // BandwidthUiBridge.onVideoPlayerState(View playerView, boolean playWhenReady, int playbackState)
-        method.addInstructions(
-            hookIdx + 1,
-            """
-                invoke-static { v$viewReg, p2, p1 }, $EXTENSION_CLASS_UI->onVideoPlayerState(Landroid/view/View;ZI)V
-            """
-        )
-        log.info("Hooked PhotoViewer.${method.name} at setKeepScreenOn (viewReg=v$viewReg)")
+        val playReg = if (isZI) "p1" else "p2"
+        val stateReg = if (isZI) "p2" else "p1"
+
+        // Locate the PhotoViewer field loaded into viewReg right before setKeepScreenOn (e.g., aspectRatioFrameLayout / z2)
+        var viewField: FieldReference? = null
+        for (j in hookIdx - 1 downTo maxOf(0, hookIdx - 15)) {
+            val prev = insns[j]
+            if (prev.opcode == Opcode.IGET_OBJECT && prev is ReferenceInstruction && prev is TwoRegisterInstruction) {
+                val ref = prev.reference as FieldReference
+                if (prev.registerA == viewReg && ref.definingClass == "Lorg/telegram/ui/PhotoViewer;") {
+                    viewField = ref
+                    break
+                }
+            }
+        }
+
+        // Inject cleanly at index 0 where v0..v2 are guaranteed free regardless of total register count!
+        if (viewField != null) {
+            method.addInstructions(
+                0,
+                """
+                    move-object/from16 v0, p0
+                    iget-object v0, v0, ${viewField.definingClass}->${viewField.name}:${viewField.type}
+                    move/from16 v1, $playReg
+                    move/from16 v2, $stateReg
+                    invoke-static { v0, v1, v2 }, $EXTENSION_CLASS_UI->onVideoPlayerState(Landroid/view/View;ZI)V
+                """
+            )
+            log.info("Hooked PhotoViewer.${method.name} (${if (isZI) "ZI" else "IZ"}) at entry with live viewField=${viewField.name}")
+        } else {
+            method.addInstructions(
+                0,
+                """
+                    const/4 v0, 0x0
+                    move/from16 v1, $playReg
+                    move/from16 v2, $stateReg
+                    invoke-static { v0, v1, v2 }, $EXTENSION_CLASS_UI->onVideoPlayerState(Landroid/view/View;ZI)V
+                """
+            )
+            log.warning("Hooked PhotoViewer.${method.name} (${if (isZI) "ZI" else "IZ"}) without viewField")
+        }
     }
 }

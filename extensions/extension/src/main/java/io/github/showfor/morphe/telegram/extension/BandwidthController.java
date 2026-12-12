@@ -158,10 +158,14 @@ public final class BandwidthController {
         return playbackPlaying;
     }
 
+    public static void onChunkBytesReceived(int bytesReceived) {
+        onChunkReceived(null, bytesReceived);
+    }
+
     public static void onChunkReceived(Object fileLoadOp, int bytesReceived) {
         if (bytesReceived <= 0) return;
         StreamState st = fileLoadOp != null ? streamStates.get(fileLoadOp) : null;
-        boolean isStream = st != null;
+        boolean isStream = st != null || !streamStates.isEmpty();
         if (st != null) {
             st.downloadedSinceOpen += bytesReceived;
         }
