@@ -3,7 +3,7 @@
 ## Local Toolchain
 - Portable toolchain lives outside this repo in `D:\android-tools\` (`jdk\current`, `sdk`, `avd`, `jadx`, `morphe`).
 - `local.properties` (gitignored) points `sdk.dir=D\:\\android-tools\\sdk`.
-- Persistent local test signing keystore lives outside repo at `D:\google\_scratch\tg-keystore\morphe-dev.keystore`.
+- Persistent local test signing keystore lives outside repo at `D:\google\_runtime\tg-keystore\morphe-dev.keystore`.
 
 ## Build & Verification Commands
 ```powershell

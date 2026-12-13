@@ -1,7 +1,7 @@
 param(
     [string]$ApkPath = "D:\google\_scratch\tg-apk\telegram-official-latest.apk",
     [string]$OutApk = "D:\google\_scratch\tg-apk\telegram-patched-bw.apk",
-    [string]$Keystore = "D:\google\_scratch\tg-keystore\morphe-dev.keystore",
+    [string]$Keystore = "D:\google\_runtime\tg-keystore\morphe-dev.keystore",
     [switch]$Coexist,
     [switch]$Install,
     [switch]$SkipBuild,
